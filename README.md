@@ -1,0 +1,40 @@
+# QuadCastSync
+
+Kleines Windows-Tray-Programm für das **HyperX QuadCast 2 S**:
+
+- **Mute-Sync:** Tap-to-Mute am Mikrofon schaltet Windows und das Teams-Mikrofon (inkl. Anruf-Symbol in der Taskleiste) mit – und umgekehrt.
+- **Lichtsteuerung** (ersetzt NGENUITY):
+  - rot = normal
+  - aus = Mikrofon stumm
+  - weiß = Lautsprecher stumm
+  - Balken von unten nach oben bei Änderung der Lautsprecher-Lautstärke (Farbe im Tray wählbar)
+  - bunt blinkend bei eingehendem Anruf (Teams, WhatsApp)
+  - aus bei gesperrtem PC, Bildschirm aus, Energiesparen und Herunterfahren
+
+## Installation
+
+1. Unter **Releases** die neueste `QuadCastSync-Setup-x.y.z.exe` herunterladen und ausführen (keine Admin-Rechte nötig).
+2. HyperX NGENUITY beenden und dessen Autostart abschalten – beide Programme würden sich beim Licht stören.
+
+Windows SmartScreen fragt bei unsignierten Programmen nach: „Weitere Informationen“ → „Trotzdem ausführen“.
+
+## Bedienung
+
+Rechtsklick auf das Symbol neben der Uhr:
+
+- Farbe der Lautstärke-Anzeige (aktuelle Farbe / Rot / Blau / Weiß)
+- Teams-Mikrofon synchronisieren an/aus
+- Mit Windows starten
+- Einstellungen öffnen / neu laden (Farben, Helligkeit, Anruf-Apps …)
+
+Für die Fehlersuche in den Einstellungen `Log=1` setzen; dann wird `QuadCastSync.log` im Programmordner geschrieben.
+
+## Neue Version veröffentlichen
+
+Einen Tag `vX.Y.Z` pushen – GitHub Actions baut Programm und Installer und legt ein Release an.
+Jeder Push auf `main` baut den Installer ebenfalls (als Artefakt im Actions-Lauf).
+
+## Hinweise
+
+- Das Lichtprotokoll des QuadCast 2 S stammt aus dem OpenRGB-Projekt (HyperXMicrophoneV2Controller).
+- Teams wird über die Windows-Bedienungshilfen gesteuert (Mikrofon-Knopf im Meeting-Fenster), da Microsoft die Drittanbieter-API für Meeting-Steuerung 2026 abgeschaltet hat.
