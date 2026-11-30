@@ -31,8 +31,7 @@ Für die Fehlersuche in den Einstellungen `Log=1` setzen; dann wird `QuadCastSyn
 
 ## Neue Version veröffentlichen
 
-Einen Tag `vX.Y.Z` pushen – GitHub Actions baut Programm und Installer und legt ein Release an.
-Jeder Push auf `main` baut den Installer ebenfalls (als Artefakt im Actions-Lauf).
+Versionsnummer in der Datei `VERSION` erhöhen und auf `main` pushen – GitHub Actions baut Programm und Installer und legt das Release `vX.Y.Z` an (bzw. aktualisiert es, wenn die Version gleich geblieben ist).
 
 ## Hinweise
 

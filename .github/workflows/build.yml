@@ -19,7 +19,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.Substring(1) }
-          else { $v = "0.0.$env:GITHUB_RUN_NUMBER" }
+          else { $v = (Get-Content VERSION -Raw).Trim() }
           "APP_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Programm kompilieren
@@ -42,8 +42,12 @@ jobs:
           path: dist/*.exe
 
       - name: Release erstellen
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ env.APP_VERSION }}
+          name: QuadCastSync ${{ env.APP_VERSION }}
+          target_commitish: ${{ github.sha }}
           files: dist/*.exe
           generate_release_notes: true
+          make_latest: true
