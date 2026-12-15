@@ -31,19 +31,40 @@ namespace QuadCastSync
             FilePath = path;
             try { if (File.Exists(path) && new FileInfo(path).Length > 5 * 1024 * 1024) File.Delete(path); }
             catch { }
+            // Protokoll trotz Logs nicht zu groß werden lassen: wird in Append rotiert
         }
 
         public static bool Enabled = false;
 
+        // Ausführliches Protokoll (nur mit Log=1)
         public static void W(string msg)
         {
             if (!Enabled) return;
+            Append("   ", msg);
+        }
+
+        // Wichtige Ereignisse (Lücken, Fehler, Neuverbindungen) – immer protokolliert
+        public static void E(string msg)
+        {
+            Append(" ! ", msg);
+        }
+
+        static void Append(string tag, string msg)
+        {
+            if (FilePath == null) return;
             lock (Sync)
             {
                 try
                 {
+                    var fi = new FileInfo(FilePath);
+                    if (fi.Exists && fi.Length > 2 * 1024 * 1024)
+                    {
+                        string old = Path.ChangeExtension(FilePath, ".alt.log");
+                        if (File.Exists(old)) File.Delete(old);
+                        File.Move(FilePath, old);
+                    }
                     File.AppendAllText(FilePath,
-                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + "  " + msg + Environment.NewLine,
+                        DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + tag + msg + Environment.NewLine,
                         Encoding.UTF8);
                 }
                 catch { }
@@ -89,7 +110,8 @@ namespace QuadCastSync
         public int RingGapMs = 2500;
         public bool OffWhenLocked = true;
         public bool OffWhenDisplayOff = true;
-        public int KeepAliveMs = 1000;
+        public int KeepAliveMs = 300;
+        public bool KeepAliveMigrated;
         public bool EnableLog = false;
 
         public const string DefaultText =
@@ -145,10 +167,12 @@ RingGapMs=2500
 OffWhenLocked=1
 OffWhenDisplayOff=1
 
-# Wie oft die aktuelle Farbe erneut gesendet wird (ms)
-KeepAliveMs=1000
+# Wie oft die aktuelle Farbe erneut gesendet wird (ms, 150-600).
+# Bekommt das Mikrofon zu lange nichts, zeigt es kurz seine bunte Standard-Animation.
+KeepAliveMs=300
 
-# Protokoll zur Fehlersuche in QuadCastSync.log schreiben (1 = an)
+# Wichtige Ereignisse (Lücken, Fehler, Neuverbindungen) stehen immer in QuadCastSync.log.
+# 1 = zusätzlich ausführliches Protokoll zur Fehlersuche
 Log=0
 ";
 
@@ -197,13 +221,22 @@ Log=0
                             case "offwhenlocked": c.OffWhenLocked = Bool(v); break;
                             case "offwhendisplayoff": c.OffWhenDisplayOff = Bool(v); break;
                             case "log": c.EnableLog = Bool(v); break;
-                            case "keepalivems": c.KeepAliveMs = Math.Max(200, int.Parse(v)); break;
+                            case "keepalivems":
+                                int ka = int.Parse(v);
+                                if (ka >= 1000) { ka = 300; c.KeepAliveMigrated = true; } // alter Standardwert war zu knapp
+                                c.KeepAliveMs = Math.Max(150, Math.Min(600, ka));
+                                break;
                         }
                     }
                     catch { Log.W("Einstellung ungültig: " + line); }
                 }
             }
-            catch (Exception ex) { Log.W("Einstellungen konnten nicht gelesen werden: " + ex.Message); }
+            catch (Exception ex) { Log.E("Einstellungen konnten nicht gelesen werden: " + ex.Message); }
+            if (c.KeepAliveMigrated)
+            {
+                Set(path, "KeepAliveMs", c.KeepAliveMs.ToString());
+                Log.E("KeepAliveMs auf " + c.KeepAliveMs + " ms umgestellt (alter Wert war zu knapp).");
+            }
             return c;
         }
 
@@ -473,7 +506,7 @@ Log=0
                 bool ok = Native.ReadFile(handle, buf, buf.Length, out n, IntPtr.Zero);
                 if (!ok)
                 {
-                    if (!stopping) Log.W("HID-Lesefehler " + Marshal.GetLastWin32Error() + " bei " + Info.Short);
+                    if (!stopping) Log.E("HID-Lesefehler " + Marshal.GetLastWin32Error() + " bei " + Info.Short);
                     Dead = true;
                     break;
                 }
@@ -552,7 +585,7 @@ Log=0
             }
             if (!IsOpen)
             {
-                Log.W("Keine Licht-Schnittstelle gefunden. Läuft NGENUITY noch?");
+                Log.E("Keine Licht-Schnittstelle gefunden. Läuft NGENUITY noch?");
                 return false;
             }
 
@@ -600,6 +633,11 @@ Log=0
             while (acks.TryTake(out r)) { }
         }
 
+        // Maximal so lange auf die Bestätigung eines Pakets warten.
+        // Früher 250 ms – bei 7 Paketen konnte ein Bild so bis zu 1,75 s brauchen
+        // und das Mikrofon fiel in seine bunte Standard-Animation zurück.
+        const int AckWaitMs = 60;
+
         bool Write(byte[] packet)
         {
             var buf = new byte[Math.Max(lightInfo.OutLen, packet.Length)];
@@ -608,7 +646,7 @@ Log=0
             if (Native.WriteFile(lightHandle, buf, buf.Length, out written, IntPtr.Zero)) return true;
             int err = Marshal.GetLastWin32Error();
             if (Native.HidD_SetOutputReport(lightHandle, buf, buf.Length)) return true;
-            Log.W("Schreiben fehlgeschlagen, Fehler " + err);
+            Log.E("Schreiben fehlgeschlagen, Fehler " + err);
             return false;
         }
 
@@ -616,7 +654,7 @@ Log=0
         {
             if (!Write(packet)) return false;
             if (!ackMode) { Thread.Sleep(2); return true; }
-            var until = DateTime.Now.AddMilliseconds(250);
+            var until = DateTime.Now.AddMilliseconds(AckWaitMs);
             while (true)
             {
                 int left = (int)(until - DateTime.Now).TotalMilliseconds;
@@ -629,7 +667,7 @@ Log=0
             if (ackMisses > 20)
             {
                 ackMode = false;
-                Log.W("Mikrofon bestätigt nicht mehr, sende ohne Bestätigung weiter.");
+                Log.E("Mikrofon bestätigt nicht mehr, sende ohne Bestätigung weiter.");
             }
             return true;
         }
@@ -1308,7 +1346,7 @@ Log=0
             iniPath = Path.Combine(baseDir, "QuadCastSync.ini");
             cfg = Config.Load(iniPath);
             Log.Enabled = cfg.EnableLog;
-            Log.W("==== QuadCastSync gestartet ====");
+            Log.E("==== QuadCastSync " + Application.ProductVersion + " gestartet (KeepAlive " + cfg.KeepAliveMs + " ms) ====");
 
             invoker = new Control();
             IntPtr forceHandle = invoker.Handle;
@@ -1346,7 +1384,8 @@ Log=0
 
             menu.Items.Add(new ToolStripMenuItem("Einstellungen öffnen", null, (s, e) => OpenFile(iniPath)));
             menu.Items.Add(new ToolStripMenuItem("Einstellungen neu laden", null, (s, e) => { cfg = Config.Load(iniPath); Log.Enabled = cfg.EnableLog; lastRefresh = DateTime.MinValue; }));
-            menu.Items.Add(new ToolStripMenuItem("Mikrofon neu verbinden", null, (s, e) => { forceReopen = true; sendEvent.Set(); }));
+            menu.Items.Add(new ToolStripMenuItem("Mikrofon neu verbinden", null, (s, e) => { Log.E("Neu verbinden (manuell)"); forceReopen = true; sendEvent.Set(); }));
+            menu.Items.Add(new ToolStripMenuItem("Protokoll öffnen", null, (s, e) => OpenFile(Log.FilePath)));
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(new ToolStripMenuItem("Beenden", null, (s, e) => Quit()));
 
@@ -1364,8 +1403,8 @@ Log=0
             power = new PowerWindow();
             power.DisplayOff += () => { displayOff = true; Log.W("Bildschirm aus"); };
             power.DisplayOn += () => { displayOff = false; };
-            power.Suspend += () => { suspended = true; Log.W("Energiesparmodus"); SendNow(new byte[MicDevice.LedCount * 3]); };
-            power.Resume += () => { suspended = false; Log.W("Aufgewacht"); forceReopen = true; sendEvent.Set(); };
+            power.Suspend += () => { suspended = true; Log.E("Energiesparmodus"); SendNow(new byte[MicDevice.LedCount * 3]); };
+            power.Resume += () => { suspended = false; Log.E("Aufgewacht"); forceReopen = true; sendEvent.Set(); };
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.SessionEnding += OnSessionEnding;
 
@@ -1767,46 +1806,96 @@ Log=0
         {
             byte[] last = null;
             DateTime lastSent = DateTime.MinValue, lastTry = DateTime.MinValue;
+            DateTime lostAt = DateTime.MinValue;   // seit wann das Licht nicht mehr versorgt wird
+            int failedTries = 0;
             bool notFoundLogged = false;
             while (running)
             {
-                sendEvent.WaitOne(250);
+                // kurzer Takt, damit die Wiederholung pünktlich kommt
+                sendEvent.WaitOne(50);
                 if (!running) break;
                 try
                 {
-                    if (forceReopen) { forceReopen = false; mic.Close(); last = null; lastTry = DateTime.MinValue; }
+                    if (forceReopen)
+                    {
+                        forceReopen = false;
+                        mic.Close();
+                        last = null;
+                        lastTry = DateTime.MinValue;
+                        failedTries = 0;
+                        if (lostAt == DateTime.MinValue) lostAt = DateTime.Now;
+                    }
                     if (!mic.IsOpen || !mic.Healthy)
                     {
-                        if (mic.IsOpen) { Log.W("Verbindung zum Mikrofon verloren"); mic.Close(); }
-                        if ((DateTime.Now - lastTry).TotalMilliseconds < 3000) continue;
+                        if (mic.IsOpen)
+                        {
+                            Log.E("Verbindung zum Mikrofon verloren");
+                            mic.Close();
+                            failedTries = 0;
+                            lastTry = DateTime.MinValue;
+                            if (lostAt == DateTime.MinValue) lostAt = DateTime.Now;
+                        }
+                        // die ersten Versuche schnell hintereinander, danach seltener
+                        int wait = failedTries < 10 ? 300 : 2000;
+                        if ((DateTime.Now - lastTry).TotalMilliseconds < wait) continue;
                         lastTry = DateTime.Now;
                         if (!mic.Open())
                         {
-                            if (!notFoundLogged) { Log.W("Mikrofon nicht gefunden/bereit, versuche es weiter ..."); notFoundLogged = true; }
+                            failedTries++;
+                            if (!notFoundLogged) { Log.E("Mikrofon nicht gefunden/bereit, versuche es weiter ..."); notFoundLogged = true; }
                             continue;
                         }
+                        if (lostAt != DateTime.MinValue)
+                            Log.E("Mikrofon wieder verbunden nach " + (int)(DateTime.Now - lostAt).TotalMilliseconds + " ms (" + (failedTries + 1) + " Versuch(e))");
+                        else
+                            Log.E("Mikrofon verbunden");
                         notFoundLogged = false;
+                        failedTries = 0;
                         last = null;
                     }
                     byte[] f;
                     lock (frameSync) f = pendingFrame;
                     if (f == null) continue;
                     if (last != null && Same(f, last) && (DateTime.Now - lastSent).TotalMilliseconds < cfg.KeepAliveMs) continue;
-                    if (!mic.SendFrame(f))
+
+                    var t0 = DateTime.Now;
+                    bool ok = mic.SendFrame(f);
+                    if (!ok)
                     {
-                        Log.W("Senden fehlgeschlagen, verbinde neu");
+                        // einmal sofort neu verbinden und erneut senden, bevor wir aufgeben
+                        Log.E("Senden fehlgeschlagen, verbinde sofort neu");
+                        if (lostAt == DateTime.MinValue) lostAt = lastSent != DateTime.MinValue ? lastSent : t0;
                         mic.Close();
-                        last = null;
-                        continue;
+                        if (mic.Open()) ok = mic.SendFrame(f);
+                        if (!ok)
+                        {
+                            mic.Close();
+                            last = null;
+                            lastTry = DateTime.Now;
+                            failedTries = 1;
+                            continue;
+                        }
+                        Log.E("Neu verbunden und gesendet nach " + (int)(DateTime.Now - lostAt).TotalMilliseconds + " ms");
+                    }
+                    var now = DateTime.Now;
+                    int took = (int)(now - t0).TotalMilliseconds;
+                    if (took > 200) Log.E("Senden eines Bildes dauerte " + took + " ms");
+                    if (lostAt != DateTime.MinValue) lostAt = DateTime.MinValue;
+                    else if (lastSent != DateTime.MinValue && !suspended)
+                    {
+                        int gap = (int)(now - lastSent).TotalMilliseconds;
+                        if (gap > cfg.KeepAliveMs + 700)
+                            Log.E("Lücke beim Senden: " + gap + " ms ohne Lichtbefehl (Mikrofon zeigt dann evtl. kurz bunt)");
                     }
                     last = f;
-                    lastSent = DateTime.Now;
+                    lastSent = now;
                 }
                 catch (Exception ex)
                 {
-                    Log.W("Sende-Fehler: " + ex.Message);
+                    Log.E("Sende-Fehler: " + ex.Message);
                     try { mic.Close(); } catch { }
                     last = null;
+                    if (lostAt == DateTime.MinValue) lostAt = DateTime.Now;
                 }
             }
         }

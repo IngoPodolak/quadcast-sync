@@ -26,8 +26,12 @@ Rechtsklick auf das Symbol neben der Uhr:
 - Teams-Mikrofon synchronisieren an/aus
 - Mit Windows starten
 - Einstellungen öffnen / neu laden (Farben, Helligkeit, Anruf-Apps …)
+- Mikrofon neu verbinden
+- Protokoll öffnen
 
-Für die Fehlersuche in den Einstellungen `Log=1` setzen; dann wird `QuadCastSync.log` im Programmordner geschrieben.
+Wichtige Ereignisse (Lücken beim Senden, Fehler, Neuverbindungen) werden immer in `QuadCastSync.log` im Programmordner protokolliert (mit `!` markiert). Für ein ausführliches Protokoll in den Einstellungen `Log=1` setzen.
+
+Bekommt das Mikrofon zu lange keinen Lichtbefehl, zeigt es kurz seine bunte Standard-Animation. Die aktuelle Farbe wird deshalb alle `KeepAliveMs` (Standard 300 ms) erneut gesendet.
 
 ## Neue Version veröffentlichen
 
