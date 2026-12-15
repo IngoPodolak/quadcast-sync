@@ -1916,6 +1916,9 @@ Log=0
         }
 
         // ---------------- Teams-Abgleich (UI-Thread)
+        DateTime teamsJoinAt;
+        bool joinPending;
+
         void SyncTeams(DateTime now)
         {
             teams.Diag = diag;
@@ -1925,11 +1928,32 @@ Log=0
             bool tm = teams.Muted;
             if (!prevTeamsFound)
             {
-                // Meeting beigetreten: Teams an Mikrofon angleichen
+                // Meeting beigetreten: erst warten, bis Teams seinen Status geladen hat
                 prevTeamsFound = true;
+                teamsJoinAt = now;
+                joinPending = true;
                 prevTeamsMuted = tm;
                 prevLocalMuted = local;
-                if (tm != local) { teams.Want = local ? 1 : 0; lastPushToTeams = now; Log.W("Anruf erkannt, gleiche Anruf-Mikrofon an: " + (local ? "stumm" : "aktiv")); }
+                return;
+            }
+            if (joinPending)
+            {
+                if ((now - teamsJoinAt).TotalMilliseconds < 2500) { prevTeamsMuted = tm; prevLocalMuted = local; return; }
+                joinPending = false;
+                // Beim Beitritt gewinnt "stumm": ist Teams ODER das Mikrofon stumm, bleibt/wird beides stumm
+                if (tm && !local)
+                {
+                    Log.E("Meeting stumm betreten – schalte Mikrofon in Windows ebenfalls stumm");
+                    if (audio != null && audio.SetMicMute(true)) winMicMuted = true;
+                }
+                else if (!tm && local)
+                {
+                    Log.E("Meeting betreten, Mikrofon ist stumm – schalte Teams ebenfalls stumm");
+                    teams.Want = 1;
+                    lastPushToTeams = now;
+                }
+                prevTeamsMuted = tm;
+                prevLocalMuted = winMicMuted || hwMuted;
                 return;
             }
             if (local != prevLocalMuted)
