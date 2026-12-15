@@ -30,7 +30,12 @@ namespace QuadCastSync
         void OpenSettings();
         string Version { get; }
         void LedGrid(int i, out int col, out int row, out int cols, out int rows);
+        LedMap Map { get; }
+        void PreviewFx(Fx fx, int ms);
+        void StopEffect();
     }
+
+    interface IFlowHeight { int PreferredH(int width); }
 
     // ------------------------------------------------------------------ Design
     static class Th
@@ -223,7 +228,7 @@ namespace QuadCastSync
     }
 
     // ------------------------------------------------------------------ Farbauswahl
-    class ColorPicker : QControl
+    class ColorPicker : QControl, IFlowHeight
     {
         public static readonly int[] Presets = { 0xFF0000, 0xFF5A00, 0xFFC400, 0x00E05A, 0x00D5FF, 0x0050FF, 0x8A2BFF, 0xFF00C8, 0xFFFFFF };
         public bool AllowOff = true;
@@ -486,17 +491,19 @@ namespace QuadCastSync
     class MicView : QControl
     {
         readonly IHost host;
+        public Func<byte[]> Source;
         public MicView(IHost host) { this.host = host; }
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = Prep(e);
-            Draw(g, new RectangleF(0, 0, Width, Height), host);
+            Draw(g, new RectangleF(0, 0, Width, Height), host, Source != null ? Source() : host.LiveFrame);
         }
 
-        public static void Draw(Graphics g, RectangleF area, IHost host)
+        public static void Draw(Graphics g, RectangleF area, IHost host) { Draw(g, area, host, host.LiveFrame); }
+
+        public static void Draw(Graphics g, RectangleF area, IHost host, byte[] f)
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            byte[] f = host.LiveFrame;
             int cols, rows, c0, r0;
             host.LedGrid(0, out c0, out r0, out cols, out rows);
             float Width = area.Width, Height = area.Height;
@@ -582,8 +589,20 @@ namespace QuadCastSync
     // ------------------------------------------------------------------ Karte mit Zeilen
     class Card : QControl
     {
-        class Row { public string Label, Sub; public Control Ctrl; public bool Full; public Rectangle LabelRect; }
+        class Row { public string Label, Sub; public Control Ctrl; public bool Full, Hidden; public Rectangle LabelRect; }
         public string Title;
+        public bool Hidden;
+
+        public void ShowRow(Control c, bool show)
+        {
+            foreach (var r in rows) if (r.Ctrl == c) { r.Hidden = !show; c.Visible = show; }
+            LayoutRows();
+        }
+        public void SetLabel(Control c, string label, string sub)
+        {
+            foreach (var r in rows) if (r.Ctrl == c) { r.Label = label; r.Sub = sub; }
+            LayoutRows();
+        }
         readonly List<Row> rows = new List<Row>();
         public Card(string title) { Title = title; BackColor = Th.Bg; }
 
@@ -608,12 +627,13 @@ namespace QuadCastSync
             int inner = width - 2 * pad;
             foreach (var r in rows)
             {
+                if (r.Hidden) continue;
                 int subH = string.IsNullOrEmpty(r.Sub) ? 0 : Th.P(18);
                 if (r.Full)
                 {
                     int labelH = string.IsNullOrEmpty(r.Label) ? 0 : Th.P(22) + subH;
                     int ch = r.Ctrl.Height;
-                    var cp = r.Ctrl as ColorPicker;
+                    var cp = r.Ctrl as IFlowHeight;
                     if (cp != null) ch = cp.PreferredH(inner);
                     if (apply)
                     {
@@ -649,7 +669,7 @@ namespace QuadCastSync
             Th.Txt(g, (Title ?? "").ToUpperInvariant(), Th.F(9f, FontStyle.Bold), Th.Muted, new Rectangle(Pad + Th.P(12), Th.P(20), Width - Pad * 2, Th.P(22)), Th.L);
             foreach (var row in rows)
             {
-                if (string.IsNullOrEmpty(row.Label)) continue;
+                if (row.Hidden || string.IsNullOrEmpty(row.Label)) continue;
                 var lr = row.LabelRect;
                 if (string.IsNullOrEmpty(row.Sub))
                     Th.Txt(g, row.Label, Th.F(10.5f), Th.Text, row.Full ? new Rectangle(lr.X, lr.Y, lr.Width, Th.P(22)) : lr, Th.L);
@@ -770,7 +790,7 @@ namespace QuadCastSync
                 foreach (var c in Items)
                 {
                     var cd = c as Card;
-                    if (cd != null) { cards.Add(cd); continue; }
+                    if (cd != null) { cd.Visible = !cd.Hidden; if (!cd.Hidden) cards.Add(cd); continue; }
                     c.SetBounds(pad, y + sy, w, c.Height);
                     y += c.Height + gap;
                 }
@@ -948,12 +968,13 @@ namespace QuadCastSync
         readonly List<Action> syncers = new List<Action>();
         readonly Timer timer = new Timer();
         Hero hero;
+        MicView fxPreview;
         StatusPill status;
         int tick;
         Config C { get { return host.Cfg; } }
 
-        static readonly string[] PageNames = { "Beleuchtung", "Lautstärke-Anzeige", "Teams & Anrufe", "Energie & Start", "Gerät & Protokoll" };
-        static readonly string[] PageGlyphs = { "", "", "", "", "" };
+        static readonly string[] PageNames = { "Beleuchtung", "Effekte & Ereignisse", "Lautstärke-Anzeige", "Teams & Anrufe", "Energie & Start", "Gerät & Protokoll" };
+        static readonly string[] PageGlyphs = { "\uE706", "\uE945", "\uE767", "\uE717", "\uE7E8", "\uE9D9" };
 
         public SettingsForm(IHost host)
         {
@@ -978,6 +999,7 @@ namespace QuadCastSync
             Controls.Add(title);
 
             BuildLight();
+            BuildEffects();
             BuildVolume();
             BuildCalls();
             BuildPower();
@@ -997,6 +1019,7 @@ namespace QuadCastSync
         {
             if (WindowState == FormWindowState.Minimized) return;
             if (hero != null && hero.Visible) hero.Tick();
+            if (fxPreview != null && fxPreview.Visible) fxPreview.Invalidate();
             if (++tick % 10 == 0) { side.Invalidate(); if (status != null) status.Invalidate(); }
         }
 
@@ -1127,6 +1150,157 @@ namespace QuadCastSync
                 .Add("Aus bei Bildschirm aus", TogCfg("OffWhenDisplayOff", c => c.OffWhenDisplayOff, (c, v) => c.OffWhenDisplayOff = v), false, "Im Energiesparmodus ist das Licht immer aus"));
         }
 
+        // ---- Effekte & Ereignisse
+        string fxSel = "normal";
+        Fx CurFx() { return C.GetFx(fxSel) ?? C.Fx["normal"]; }
+        NotifyRule CurRule()
+        {
+            if (!fxSel.StartsWith("notify")) return null;
+            return C.Rules[int.Parse(fxSel.Substring(6)) - 1];
+        }
+
+        void SaveFx()
+        {
+            var fx = CurFx();
+            var rule = CurRule();
+            if (rule != null) { host.Save("Notify" + fxSel.Substring(6), rule.Serialize()); return; }
+            if (fxSel == "normal") { C.ColorNormal = fx.C1; host.Save("ColorNormal", Th.Hex(fx.C1)); }
+            if (fxSel == "micmute") { C.ColorMute = fx.C1; host.Save("ColorMicMute", Th.Hex(fx.C1)); }
+            if (fxSel == "spkmute") { C.ColorSpeakerMute = fx.C1; host.Save("ColorSpeakerMute", Th.Hex(fx.C1)); }
+            if (fxSel == "call") { C.CallEffect = fx.Enabled; host.Save("CallEffect", fx.Enabled ? "1" : "0"); }
+            host.Save("Fx." + fxSel, fx.Serialize());
+        }
+
+        void BuildEffects()
+        {
+            var p = NewPage();
+            p.AddItem(new Header("Effekte & Ereignisse", "Jedem Zustand und Ereignis eine Farbe oder einen Effekt zuordnen."));
+
+            var list = new TriggerList(host);
+            var enabled = new Toggle();
+            var pick = new EffectPicker();
+            var c1 = new ColorPicker();
+            var c2 = new ColorPicker();
+            var speed = new Slider();
+            speed.Min = 1; speed.Max = 10; speed.Step = 1;
+            speed.Format = v => v <= 3 ? "Langsam" : v <= 7 ? "Mittel" : "Schnell";
+            speed.ShowValue = true;
+            var test = Btn("Am Mikrofon zeigen", 1, "", 230, () => host.PreviewFx(CurFx().Clone(), 6000));
+
+            fxPreview = new MicView(host);
+            fxPreview.Height = Th.P(300);
+            var started = DateTime.Now;
+            fxPreview.Source = () =>
+            {
+                var fx = CurFx();
+                var f = fx.Type == "solid" ? SolidFrame(fx.C1, host.Map.N) : Effects.Render(fx, (DateTime.Now - started).TotalMilliseconds, host.Map);
+                int b = Math.Max(25, C.Brightness);
+                if (b < 100) for (int i = 0; i < f.Length; i++) f[i] = (byte)(f[i] * b / 100);
+                return f;
+            };
+
+            var name = new QTextBox();
+            var match = new QTextBox();
+            var dur = new Slider();
+            dur.Min = 0; dur.Max = 120; dur.Step = 2;
+            dur.Format = v => v == 0 ? "bis geöffnet" : v + " s";
+            var focus = new Toggle();
+            var master = TogCfg("NotifyEnabled", c => c.NotifyEnabled, (c, v) => c.NotifyEnabled = v);
+
+            var cardList = new Card("Auslöser").Add("", list, true, null);
+            var cardFx = new Card("Effekt")
+                .Add("Aktiv", enabled)
+                .Add("Effekt", pick, true, null)
+                .Add("Farbe 1", c1, true, null)
+                .Add("Farbe 2", c2, true, null)
+                .Add("Geschwindigkeit", speed, true, null)
+                .Add("", test);
+            var cardPrev = new Card("Vorschau").Add("", fxPreview, true, null);
+            var cardRule = new Card("Benachrichtigung")
+                .Add("Name", name, true, null)
+                .Add("Erkennen an", match, true, "Programmname oder Text der Meldung, durch Komma getrennt")
+                .Add("Dauer", dur, true, null)
+                .Add("Stoppen, sobald das Programm geöffnet wird", focus)
+                .Add("Ereignisse überhaupt erkennen", master, false, "Taskleisten-Blinken und Windows-Benachrichtigungen");
+            var cardHelp = new Card("Von außen auslösen")
+                .Add("", new InfoBlock("Andere Programme (z. B. Claude-Code-Hooks, Skripte, Aufgabenplanung) können Effekte starten:\n\n" +
+                    "QuadCastSync.exe event claude\n" +
+                    "QuadCastSync.exe effect breathe FF8800 000000 5 10\n" +
+                    "QuadCastSync.exe stop"), true, null);
+
+            p.AddItem(cardList);
+            p.AddItem(cardFx);
+            p.AddItem(cardPrev);
+            p.AddItem(cardRule);
+            p.AddItem(cardHelp);
+
+            bool loading = false;
+            Action load = () =>
+            {
+                loading = true;
+                var fx = CurFx();
+                var info = Effects.Find(fx.Type) ?? Effects.All[0];
+                bool baseState = Triggers.IsBase(fxSel);
+                enabled.On = baseState || fx.Enabled;
+                enabled.Enabled = !baseState;
+                cardFx.SetLabel(enabled, "Aktiv", baseState ? "Grundzustand – immer aktiv" : (fxSel == "meeting" || fxSel == "onair" ? Triggers.Sub(fxSel) : null));
+                pick.Value = fx.Type;
+                c1.Value = fx.C1; c2.Value = fx.C2; speed.Value = fx.Speed;
+                cardFx.ShowRow(c1, info.UsesC1);
+                cardFx.ShowRow(c2, info.UsesC2);
+                cardFx.ShowRow(speed, info.UsesSpeed);
+                cardFx.SetLabel(c2, "Farbe 2", fx.Type == "breathe" || fx.Type == "heartbeat" ? "Grundton zwischen den Pulsen" :
+                    fx.Type == "fire" ? "Farbe im heißen Kern" : fx.Type == "police" ? "rechte Seite" : null);
+                var rule = CurRule();
+                cardRule.Hidden = rule == null;
+                if (rule != null)
+                {
+                    name.Value = rule.Name; match.Value = rule.Match; dur.Value = rule.Seconds; focus.On = rule.UntilFocus;
+                }
+                cardFx.Title = "Effekt – " + list.LabelOf(fxSel);
+                cardFx.Invalidate();
+                list.Selected = fxSel;
+                list.Invalidate();
+                p.Arrange();
+                loading = false;
+            };
+            Action changed = () =>
+            {
+                if (loading) return;
+                SaveFx();
+                list.Invalidate();
+                load();
+            };
+            list.SelectedChanged += id => { fxSel = id; load(); };
+            enabled.Changed += (s, e) => { CurFx().Enabled = enabled.On; changed(); };
+            pick.Changed += (s, e) =>
+            {
+                var fx = CurFx();
+                fx.Type = pick.Value;
+                var info = Effects.Find(fx.Type);
+                // sinnvolle zweite Farbe vorschlagen, wenn beide gleich sind
+                if (info != null && info.UsesC2 && fx.C2 == fx.C1) fx.C2 = fx.Type == "breathe" || fx.Type == "heartbeat" ? Effects.Mix(fx.C1, 0, 0.88) : 0;
+                changed();
+            };
+            c1.Changed += (s, e) => { CurFx().C1 = c1.Value; changed(); };
+            c2.Changed += (s, e) => { CurFx().C2 = c2.Value; changed(); };
+            speed.Changed += (s, e) => { if (!loading) CurFx().Speed = speed.Value; };
+            speed.Committed += (s, e) => changed();
+            name.Committed += (s, e) => { var r = CurRule(); if (r != null && name.Value.Trim().Length > 0) { r.Name = name.Value.Trim(); changed(); } };
+            match.Committed += (s, e) => { var r = CurRule(); if (r != null) { r.Match = match.Value.Trim(); changed(); } };
+            dur.Changed += (s, e) => { var r = CurRule(); if (r != null && !loading) r.Seconds = dur.Value; };
+            dur.Committed += (s, e) => changed();
+            focus.Changed += (s, e) => { var r = CurRule(); if (r != null) { r.UntilFocus = focus.On; changed(); } };
+            syncers.Add(load);
+        }
+
+        static byte[] SolidFrame(int c, int n)
+        {
+            var f = new byte[n * 3];
+            for (int i = 0; i < n; i++) { f[i * 3] = (byte)(c >> 16); f[i * 3 + 1] = (byte)(c >> 8); f[i * 3 + 2] = (byte)c; }
+            return f;
+        }
+
         void BuildVolume()
         {
             var p = NewPage();
@@ -1201,6 +1375,151 @@ namespace QuadCastSync
             p.AddItem(new Card("Über")
                 .Add("QuadCastSync", new InfoText("Version " + host.Version))
                 .Add("", Btn("QuadCastSync beenden", 2, "", 260, () => host.Quit())));
+        }
+    }
+
+    // ------------------------------------------------------------------ Liste der Auslöser
+    class TriggerList : QControl, IFlowHeight
+    {
+        readonly IHost host;
+        public string Selected = "normal";
+        public event Action<string> SelectedChanged;
+        int hoverIdx = -1;
+        public TriggerList(IHost host) { this.host = host; Cursor = Cursors.Hand; Height = Th.P(500); }
+
+        List<string> Ids()
+        {
+            var l = new List<string>(Triggers.StateIds);
+            for (int i = 1; i <= host.Cfg.Rules.Length; i++) l.Add("notify" + i);
+            return l;
+        }
+        public string LabelOf(string id)
+        {
+            if (id.StartsWith("notify")) { int i = int.Parse(id.Substring(6)) - 1; return host.Cfg.Rules[i].Name; }
+            return Triggers.Label(id);
+        }
+        string SubOf(string id)
+        {
+            if (id.StartsWith("notify"))
+            {
+                var r = host.Cfg.Rules[int.Parse(id.Substring(6)) - 1];
+                return r.Match.Length > 0 ? r.Match : "noch nicht eingerichtet";
+            }
+            return Triggers.Sub(id);
+        }
+        int RowH { get { return Th.P(52); } }
+        int HeaderH { get { return Th.P(30); } }
+        int Y(int i) { return i * RowH + (i >= Triggers.StateIds.Length ? HeaderH * 2 : HeaderH); }
+        public int PreferredH(int width) { return Y(Ids().Count); }
+        int Hit(Point p) { var ids = Ids(); for (int i = 0; i < ids.Count; i++) if (p.Y >= Y(i) && p.Y < Y(i) + RowH - Th.P(4)) return i; return -1; }
+        protected override void OnMouseMove(MouseEventArgs e) { int h = Hit(e.Location); if (h != hoverIdx) { hoverIdx = h; Invalidate(); } base.OnMouseMove(e); }
+        protected override void OnMouseLeave(EventArgs e) { hoverIdx = -1; base.OnMouseLeave(e); }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            int h = Hit(e.Location);
+            if (h >= 0) { Selected = Ids()[h]; Invalidate(); if (SelectedChanged != null) SelectedChanged(Selected); }
+            base.OnMouseClick(e);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            var ids = Ids();
+            Th.Txt(g, "ZUSTÄNDE", Th.F(8f, FontStyle.Bold), Th.Dim, new Rectangle(0, 0, Width, HeaderH - Th.P(6)), Th.L);
+            Th.Txt(g, "EREIGNISSE", Th.F(8f, FontStyle.Bold), Th.Dim, new Rectangle(0, Y(Triggers.StateIds.Length) - HeaderH, Width, HeaderH - Th.P(6)), Th.L);
+            for (int i = 0; i < ids.Count; i++)
+            {
+                string id = ids[i];
+                var fx = host.Cfg.GetFx(id);
+                var r = new Rectangle(0, Y(i), Width - 1, RowH - Th.P(6));
+                bool sel = id == Selected;
+                using (var p = Th.Cut(new RectangleF(r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1), Th.P(9)))
+                {
+                    using (var b = new SolidBrush(sel ? Color.FromArgb(48, Th.Accent) : (i == hoverIdx ? Th.Hover : Th.Field))) g.FillPath(b, p);
+                    using (var pen = new Pen(sel ? Th.Accent : Th.Border)) g.DrawPath(pen, p);
+                }
+                // Farbfeld des Effekts
+                var sw = new RectangleF(r.X + Th.P(12), r.Y + r.Height / 2f - Th.P(11), Th.P(22), Th.P(22));
+                using (var p = Th.Cut(sw, Th.P(5)))
+                {
+                    var info = fx != null ? Effects.Find(fx.Type) : null;
+                    if (info != null && !info.UsesC1)
+                    {
+                        var blend = new ColorBlend();
+                        blend.Colors = new Color[] { Color.Red, Color.Yellow, Color.Lime, Color.Cyan, Color.Blue, Color.Magenta };
+                        blend.Positions = new float[] { 0f, .2f, .4f, .6f, .8f, 1f };
+                        using (var b = new LinearGradientBrush(sw, Color.Red, Color.Blue, 45f)) { b.InterpolationColors = blend; g.FillPath(b, p); }
+                    }
+                    else if (fx != null && info != null && info.UsesC2)
+                        using (var b = new LinearGradientBrush(sw, Th.Rgb(fx.C1), Th.Rgb(fx.C2), 45f)) g.FillPath(b, p);
+                    else
+                        using (var b = new SolidBrush(fx != null ? Th.Rgb(fx.C1) : Color.Black)) g.FillPath(b, p);
+                    using (var pen = new Pen(Color.FromArgb(70, 255, 255, 255))) g.DrawPath(pen, p);
+                }
+                bool on = Triggers.IsBase(id) || (fx != null && fx.Enabled);
+                int tx = r.X + Th.P(46);
+                Th.Txt(g, LabelOf(id), Th.F(10f, sel ? FontStyle.Bold : FontStyle.Regular), on ? Th.Text : Th.Muted, new Rectangle(tx, r.Y + Th.P(5), r.Width - tx - Th.P(56), Th.P(22)), Th.L);
+                Th.Txt(g, (fx != null ? Effects.Label(fx.Type) : "") + "  ·  " + SubOf(id), Th.F(8f), Th.Dim, new Rectangle(tx, r.Y + Th.P(25), r.Width - tx - Th.P(56), Th.P(18)), Th.L);
+                Th.Txt(g, on ? "AN" : "AUS", Th.F(8f, FontStyle.Bold), on ? Th.Accent : Th.Dim, new Rectangle(r.Right - Th.P(56), r.Y, Th.P(44), r.Height), Th.R);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Effekt-Auswahl
+    class EffectPicker : QControl, IFlowHeight
+    {
+        string val = "solid";
+        public event EventHandler Changed;
+        int hoverIdx = -1;
+        public EffectPicker() { Cursor = Cursors.Hand; Height = Th.P(120); }
+        public string Value { get { return val; } set { if (val != value) { val = value; Invalidate(); } } }
+        int ChipH { get { return Th.P(34); } }
+        int Gap { get { return Th.P(6); } }
+        int Per(int w) { return Math.Max(2, (w + Gap) / (Th.P(118) + Gap)); }
+        public int PreferredH(int width) { int per = Per(width); int rows = (Effects.All.Length + per - 1) / per; return rows * ChipH + (rows - 1) * Gap; }
+        Rectangle Chip(int i)
+        {
+            int per = Per(Width);
+            int w = (Width - (per - 1) * Gap) / per;
+            return new Rectangle((i % per) * (w + Gap), (i / per) * (ChipH + Gap), w, ChipH);
+        }
+        int Hit(Point p) { for (int i = 0; i < Effects.All.Length; i++) if (Chip(i).Contains(p)) return i; return -1; }
+        protected override void OnMouseMove(MouseEventArgs e) { int h = Hit(e.Location); if (h != hoverIdx) { hoverIdx = h; Invalidate(); } base.OnMouseMove(e); }
+        protected override void OnMouseLeave(EventArgs e) { hoverIdx = -1; base.OnMouseLeave(e); }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            int h = Hit(e.Location);
+            if (h >= 0 && Effects.All[h].Key != val) { Value = Effects.All[h].Key; if (Changed != null) Changed(this, EventArgs.Empty); }
+            base.OnMouseClick(e);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            for (int i = 0; i < Effects.All.Length; i++)
+            {
+                var r = Chip(i);
+                bool sel = Effects.All[i].Key == val;
+                using (var p = Th.Cut(new RectangleF(r.X + .5f, r.Y + .5f, r.Width - 1, r.Height - 1), Th.P(7)))
+                {
+                    using (var b = new SolidBrush(sel ? Th.Accent : (i == hoverIdx ? Th.Hover : Th.Field))) g.FillPath(b, p);
+                    if (!sel) using (var pen = new Pen(Th.Border)) g.DrawPath(pen, p);
+                }
+                Th.Txt(g, Effects.All[i].Label, Th.F(8.5f, sel ? FontStyle.Bold : FontStyle.Regular), sel ? Color.White : Th.Text, r, Th.C);
+            }
+        }
+    }
+
+    class InfoBlock : QControl, IFlowHeight
+    {
+        public InfoBlock(string text) { Text = text; Height = Th.P(90); }
+        public int PreferredH(int width)
+        {
+            var sz = TextRenderer.MeasureText(Text, Th.F(9f), new Size(width, 1000), TextFormatFlags.WordBreak);
+            return sz.Height + Th.P(6);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            TextRenderer.DrawText(g, Text, Th.F(9f), ClientRectangle, Th.Muted, TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix);
         }
     }
 
@@ -1284,7 +1603,7 @@ namespace QuadCastSync
             AddTile("", () => "Anruf-Effekt", () => C.CallEffect, () => Flip("CallEffect", v => C.CallEffect = v, C.CallEffect));
             AddTile("", () => "Aus bei Sperre", () => C.OffWhenLocked, () => Flip("OffWhenLocked", v => C.OffWhenLocked = v, C.OffWhenLocked));
             AddTile("", () => "Autostart", () => host.Autostart, () => host.Autostart = !host.Autostart);
-            AddTile("", () => "Protokoll", () => false, () => { Hide(); host.OpenLog(); });
+            AddTile("\uEA8F", () => "Ereignisse", () => C.NotifyEnabled, () => { Flip("NotifyEnabled", v => C.NotifyEnabled = v, C.NotifyEnabled); if (!C.NotifyEnabled) host.StopEffect(); });
             for (int i = 0; i < tiles.Count; i++)
                 tiles[i].SetBounds(pad + (i % 3) * (tw + gap), y + (i / 3) * (th + gap), tw, th);
             y += 2 * th + gap + Th.P(20);

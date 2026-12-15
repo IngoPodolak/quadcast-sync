@@ -113,6 +113,28 @@ namespace QuadCastSync
         public int KeepAliveMs = 300;
         public bool KeepAliveMigrated;
         public int UiTour;
+        public bool NotifyEnabled = true;
+        public Dictionary<string, Fx> Fx = DefaultFx();
+        public NotifyRule[] Rules = Triggers.DefaultRules();
+
+        static Dictionary<string, Fx> DefaultFx()
+        {
+            var d = new Dictionary<string, Fx>();
+            foreach (var id in Triggers.StateIds) d[id] = Triggers.DefaultFx(id);
+            return d;
+        }
+
+        public Fx GetFx(string id)
+        {
+            Fx f;
+            if (Fx.TryGetValue(id, out f)) return f;
+            if (id.StartsWith("notify"))
+            {
+                int i;
+                if (int.TryParse(id.Substring(6), out i) && i >= 1 && i <= Rules.Length) return Rules[i - 1].Fx;
+            }
+            return null;
+        }
         public bool EnableLog = false;
 
         public const string DefaultText =
@@ -223,6 +245,19 @@ Log=0
                             case "offwhendisplayoff": c.OffWhenDisplayOff = Bool(v); break;
                             case "log": c.EnableLog = Bool(v); break;
                             case "uitour": c.UiTour = int.Parse(v); break;
+                            case "notifyenabled": c.NotifyEnabled = Bool(v); break;
+                            default:
+                                if (k.StartsWith("fx."))
+                                {
+                                    string id = k.Substring(3);
+                                    if (c.Fx.ContainsKey(id)) c.Fx[id] = QuadCastSync.Fx.Parse(v, c.Fx[id]);
+                                }
+                                else if (k.StartsWith("notify") && k.Length == 7 && char.IsDigit(k[6]))
+                                {
+                                    int ri = k[6] - '1';
+                                    if (ri >= 0 && ri < c.Rules.Length) c.Rules[ri] = NotifyRule.Parse(v, c.Rules[ri]);
+                                }
+                                break;
                             case "keepalivems":
                                 int ka = int.Parse(v);
                                 if (ka >= 1000) { ka = 300; c.KeepAliveMigrated = true; } // alter Standardwert war zu knapp
@@ -234,6 +269,12 @@ Log=0
                 }
             }
             catch (Exception ex) { Log.E("Einstellungen konnten nicht gelesen werden: " + ex.Message); }
+            // feste Farben sind die erste Farbe der Grund-Effekte
+            c.Fx["normal"].C1 = c.ColorNormal;
+            c.Fx["micmute"].C1 = c.ColorMute;
+            c.Fx["spkmute"].C1 = c.ColorSpeakerMute;
+            foreach (var id in new string[] { "normal", "micmute", "spkmute" }) c.Fx[id].Enabled = true;
+            c.Fx["call"].Enabled = c.CallEffect;
             if (c.KeepAliveMigrated)
             {
                 Set(path, "KeepAliveMs", c.KeepAliveMs.ToString());
@@ -928,12 +969,17 @@ Log=0
     class CallDetector
     {
         readonly Dictionary<int, string> cache = new Dictionary<int, string>();
+        static readonly uint SelfPid = (uint)Process.GetCurrentProcess().Id;
         DateTime cacheTime = DateTime.Now;
         DateTime soundStart = DateTime.MinValue, lastSound = DateTime.MinValue;
         DateTime lastDiag = DateTime.MinValue;
 
+        public volatile bool AnyCapture;
+        bool anyCaptureScan;
+
         public bool Update(Audio audio, Config cfg, bool diag)
         {
+            anyCaptureScan = false;
             if ((DateTime.Now - cacheTime).TotalSeconds > 60) { cache.Clear(); cacheTime = DateTime.Now; }
             bool logNow = diag && (DateTime.Now - lastDiag).TotalSeconds >= 5;
             if (logNow) lastDiag = DateTime.Now;
@@ -941,6 +987,7 @@ Log=0
             bool sound = false, capture = false;
             Scan(audio, cfg, Audio.eRender, ref sound, ref capture, logNow);
             Scan(audio, cfg, Audio.eCapture, ref sound, ref capture, logNow);
+            AnyCapture = anyCaptureScan;
 
             var now = DateTime.Now;
             if (capture) { soundStart = DateTime.MinValue; return false; }
@@ -975,10 +1022,11 @@ Log=0
                         if (ctl == null) continue;
                         uint pid;
                         ctl.GetProcessId(out pid);
-                        string app;
-                        if (!Matches((int)pid, cfg, out app)) continue;
                         int state;
                         ctl.GetState(out state);
+                        if (flow == Audio.eCapture && state == 1 && pid > 4 && pid != SelfPid) anyCaptureScan = true;
+                        string app;
+                        if (!Matches((int)pid, cfg, out app)) continue;
                         if (flow == Audio.eRender)
                         {
                             var meter = so as IAudioMeterInformation;
@@ -1342,6 +1390,15 @@ Log=0
         Flyout flyout;
         byte[] liveFrame;
         string previewKind;
+        Fx previewFx;
+        Notifier notifier;
+        NotifyRule activeRule;
+        DateTime notifyStart, notifyUntil;
+        LedMap ledMap;
+        string ledMapLayout;
+        string fgProc = "";
+        DateTime lastFgCheck;
+        readonly DateTime t0 = DateTime.Now;
         DateTime previewStart, previewUntil = DateTime.MinValue;
 
         public App()
@@ -1389,6 +1446,14 @@ Log=0
             SystemEvents.SessionSwitch += OnSessionSwitch;
             SystemEvents.SessionEnding += OnSessionEnding;
 
+            try
+            {
+                notifier = new Notifier(invoker);
+                notifier.Notification += OnNotification;
+                notifier.Command += cmd => RunCommand(cmd);
+            }
+            catch (Exception ex) { Log.E("Ereignis-Erkennung nicht verfügbar: " + ex.Message); }
+
             sendThread = new Thread(SendLoop);
             sendThread.IsBackground = true;
             sendThread.Name = "Sender";
@@ -1431,6 +1496,7 @@ Log=0
                     PollAudio(now);
                 }
                 SyncTeams(now);
+                CheckNotification(now);
                 bool r = cfg.CallEffect && ringingFlag;
                 if (r != ringing) { ringing = r; Log.W(r ? "Eingehender Anruf erkannt" : "Anruf-Klingeln beendet"); }
                 if ((now - lastNgCheck).TotalSeconds >= 30) { lastNgCheck = now; CheckNgenuity(); }
@@ -1629,26 +1695,132 @@ Log=0
             if (now < previewUntil)
             {
                 state = "Vorschau";
+                if (previewFx != null) return FxFrame(previewFx, now);
                 switch (previewKind)
                 {
-                    case "micmute": return Solid(cfg.ColorMute);
-                    case "spkmute": return Solid(cfg.ColorSpeakerMute);
-                    case "call": return Rainbow(now);
+                    case "micmute": return FxFrame(cfg.Fx["micmute"], now);
+                    case "spkmute": return FxFrame(cfg.Fx["spkmute"], now);
+                    case "call": return FxFrame(cfg.Fx["call"], now);
                     case "volume":
                         double ms = (now - previewStart).TotalMilliseconds;
                         double ph = (ms % 2000) / 1000.0;
                         return Bar(ph <= 1 ? ph : 2 - ph, VolumeColor());
-                    default: return Solid(cfg.ColorNormal);
+                    default: return FxFrame(cfg.Fx["normal"], now);
                 }
             }
             bool standby = suspended || (cfg.OffWhenDisplayOff && displayOff) || (cfg.OffWhenLocked && locked);
             if (standby) { state = "Standby (aus)"; return Solid(0); }
-            if (ringing) { state = "Anruf"; return Rainbow(now); }
+            if (ringing) { state = "Anruf"; return FxFrame(cfg.Fx["call"], now); }
             if (now < volumeUntil) { state = "Lautstärke"; return VolumeFrame(); }
-            if (winMicMuted || hwMuted) { state = "Mikrofon stumm"; return Solid(cfg.ColorMute); }
-            if (lastSpkMute) { state = "Lautsprecher stumm"; return Solid(cfg.ColorSpeakerMute); }
+            if (activeRule != null) { state = "Benachrichtigung: " + activeRule.Name; return FxFrame(activeRule.Fx, now); }
+            if (winMicMuted || hwMuted) { state = "Mikrofon stumm"; return FxFrame(cfg.Fx["micmute"], now); }
+            if (lastSpkMute) { state = "Lautsprecher stumm"; return FxFrame(cfg.Fx["spkmute"], now); }
+            if (cfg.Fx["meeting"].Enabled && cfg.TeamsSync && teams.Found) { state = "Im Meeting"; return FxFrame(cfg.Fx["meeting"], now); }
+            if (cfg.Fx["onair"].Enabled && calls.AnyCapture) { state = "Mikrofon in Benutzung"; return FxFrame(cfg.Fx["onair"], now); }
             state = "Aktiv";
-            return Solid(cfg.ColorNormal);
+            return FxFrame(cfg.Fx["normal"], now);
+        }
+
+        byte[] FxFrame(Fx fx, DateTime now)
+        {
+            if (fx.Type == "solid") return Solid(fx.C1);
+            return Effects.Render(fx, (now - t0).TotalMilliseconds, Map);
+        }
+
+        public LedMap Map
+        {
+            get
+            {
+                if (ledMap == null || ledMapLayout != cfg.LedLayout)
+                {
+                    var m = new LedMap();
+                    m.N = MicDevice.LedCount;
+                    m.Col = new int[m.N]; m.Row = new int[m.N]; m.H = new double[m.N];
+                    for (int i = 0; i < m.N; i++)
+                    {
+                        int c, r, cs, rs;
+                        LedGrid(i, out c, out r, out cs, out rs);
+                        m.Col[i] = c; m.Row[i] = r; m.Cols = cs; m.Rows = rs;
+                        m.H[i] = rs > 1 ? 1 - r / (double)(rs - 1) : 0;
+                    }
+                    ledMap = m;
+                    ledMapLayout = cfg.LedLayout;
+                }
+                return ledMap;
+            }
+        }
+
+        // ---------------- Benachrichtigungen
+        void OnNotification(string source, string proc, string text)
+        {
+            if (!cfg.NotifyEnabled) return;
+            string hay = (proc + " " + text).ToLowerInvariant();
+            foreach (var rule in cfg.Rules)
+            {
+                if (!rule.Fx.Enabled || !rule.Hits(hay)) continue;
+                // Programm ist gerade im Vordergrund -> man sieht es ja schon
+                if (proc.Length > 0 && rule.Hits(Notifier.ForegroundProcess())) return;
+                TriggerRule(rule, source);
+                return;
+            }
+        }
+
+        void TriggerRule(NotifyRule rule, string source)
+        {
+            activeRule = rule;
+            notifyStart = DateTime.Now;
+            notifyUntil = notifyStart.AddSeconds(rule.Seconds > 0 ? rule.Seconds : 1800);
+            Log.E("Ereignis: " + rule.Name + " (" + source + ")");
+        }
+
+        void CheckNotification(DateTime now)
+        {
+            if (activeRule == null) return;
+            if (now > notifyUntil) { activeRule = null; return; }
+            if (activeRule.UntilFocus && (now - notifyStart).TotalMilliseconds > 1500)
+            {
+                if ((now - lastFgCheck).TotalMilliseconds >= 300)
+                {
+                    lastFgCheck = now;
+                    fgProc = Notifier.ForegroundProcess();
+                }
+                if (activeRule.Hits(fgProc)) { Log.W("Ereignis beendet, " + fgProc + " geöffnet"); activeRule = null; }
+            }
+        }
+
+        public void StopEffect() { activeRule = null; previewUntil = DateTime.MinValue; }
+
+        // Befehle von außen, z. B.  QuadCastSync.exe event claude  |  effect breathe FF8800 000000 5 10  |  stop  |  settings
+        public void RunCommand(string cmd)
+        {
+            var p = new List<string>();
+            foreach (var x in (cmd ?? "").Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) p.Add(x.TrimStart('-', '/').Trim('"'));
+            if (p.Count == 0) { OpenSettings(); return; }
+            string verb = p[0].ToLowerInvariant();
+            Log.E("Befehl: " + cmd);
+            try
+            {
+                if (verb == "settings" || verb == "einstellungen") OpenSettings();
+                else if (verb == "stop") StopEffect();
+                else if (verb == "event" || verb == "ereignis")
+                {
+                    string name = p.Count > 1 ? string.Join(" ", p.GetRange(1, p.Count - 1).ToArray()).ToLowerInvariant() : "";
+                    foreach (var r in cfg.Rules)
+                        if (r.Name.ToLowerInvariant() == name || r.Hits(name)) { TriggerRule(r, "Befehl"); return; }
+                    Log.E("Unbekanntes Ereignis: " + name);
+                }
+                else if (verb == "effect" || verb == "effekt")
+                {
+                    var fx = new Fx(p.Count > 1 ? p[1].ToLowerInvariant() : "blink",
+                        p.Count > 2 ? Convert.ToInt32(p[2].TrimStart('#'), 16) : 0xFFFFFF,
+                        p.Count > 3 ? Convert.ToInt32(p[3].TrimStart('#'), 16) : 0,
+                        p.Count > 4 ? int.Parse(p[4]) : 5);
+                    int sec = p.Count > 5 ? int.Parse(p[5]) : 5;
+                    var rule = NotifyRule.Make(true, "Befehl", "", sec, false, fx);
+                    TriggerRule(rule, "Befehl");
+                }
+            }
+            catch (Exception ex) { Log.E("Befehl fehlerhaft: " + ex.Message); }
         }
 
         static Color StateColor(string state)
@@ -1787,11 +1959,13 @@ Log=0
             while (running)
             {
                 Thread.Sleep(400);
-                if (!cfg.CallEffect) { ringingFlag = false; continue; }
+                bool onair = cfg.Fx["onair"].Enabled;
+                if (!cfg.CallEffect && !onair) { ringingFlag = false; calls.AnyCapture = false; continue; }
                 try
                 {
                     if (a == null) a = new Audio();
-                    ringingFlag = calls.Update(a, cfg, diag);
+                    bool r = calls.Update(a, cfg, diag);
+                    ringingFlag = cfg.CallEffect && r;
                 }
                 catch (Exception ex)
                 {
@@ -2053,10 +2227,27 @@ Log=0
             Log.W("Einstellung " + key + " = " + value);
             if (key == "Log") Log.Enabled = cfg.EnableLog;
             if (key == "MicName") lastRefresh = DateTime.MinValue;
+            string fxId = key == "ColorNormal" ? "normal" : key == "ColorMicMute" ? "micmute" : key == "ColorSpeakerMute" ? "spkmute" : null;
+            if (fxId != null)
+            {
+                var fx = cfg.Fx[fxId];
+                fx.C1 = fxId == "normal" ? cfg.ColorNormal : fxId == "micmute" ? cfg.ColorMute : cfg.ColorSpeakerMute;
+                Config.Set(iniPath, "Fx." + fxId, fx.Serialize());
+            }
+            if (key == "CallEffect") cfg.Fx["call"].Enabled = cfg.CallEffect;
+        }
+
+        public void PreviewFx(Fx fx, int ms)
+        {
+            previewFx = fx;
+            previewKind = "fx";
+            previewStart = DateTime.Now;
+            previewUntil = previewStart.AddMilliseconds(ms);
         }
 
         public void Preview(string what)
         {
+            previewFx = null;
             previewKind = what;
             previewStart = DateTime.Now;
             previewUntil = previewStart.AddMilliseconds(what == "call" || what == "volume" ? 4000 : 2000);
@@ -2163,6 +2354,7 @@ Log=0
         {
             Log.E("Beendet");
             try { if (flyout != null) { flyout.Close(); flyout = null; } } catch { }
+            try { if (notifier != null) notifier.Dispose(); } catch { }
             try { if (settingsForm != null) { settingsForm.Close(); settingsForm = null; } } catch { }
             running = false;
             timer.Stop();
@@ -2181,20 +2373,25 @@ Log=0
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            string cmd = string.Join(" ", args ?? new string[0]).Trim();
             bool created;
             using (var mtx = new Mutex(true, "QuadCastSync_SingleInstance", out created))
             {
                 if (!created)
                 {
-                    MessageBox.Show("QuadCastSync läuft bereits (Symbol im Infobereich neben der Uhr).", "QuadCastSync");
+                    // läuft schon: Befehl weitergeben (ohne Befehl: Einstellungen öffnen)
+                    if (!Notifier.Send(cmd.Length > 0 ? cmd : "settings") && cmd.Length == 0)
+                        MessageBox.Show("QuadCastSync läuft bereits (Symbol im Infobereich neben der Uhr).", "QuadCastSync");
                     return;
                 }
                 try { UiNative.SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new App());
+                var app = new App();
+                if (cmd.Length > 0) app.RunCommand(cmd);
+                Application.Run(app);
             }
         }
     }

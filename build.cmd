@@ -21,7 +21,7 @@ if not exist build mkdir build
 >> build\AssemblyInfo.cs echo [assembly: AssemblyFileVersion("%APP_VERSION%")]
 if not "%1"=="ci" taskkill /im QuadCastSync.exe /f >nul 2>&1
 echo Baue QuadCastSync.exe (Version %APP_VERSION%) ...
-"%CSC%" /nologo /optimize+ /target:winexe /codepage:65001 /win32icon:assets\QuadCastSync.ico /out:build\QuadCastSync.exe /lib:"%FW%WPF" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll src\QuadCastSync.cs src\Ui.cs build\AssemblyInfo.cs
+"%CSC%" /nologo /optimize+ /target:winexe /codepage:65001 /win32icon:assets\QuadCastSync.ico /out:build\QuadCastSync.exe /lib:"%FW%WPF" /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:UIAutomationClient.dll /r:UIAutomationTypes.dll /r:WindowsBase.dll src\QuadCastSync.cs src\Ui.cs src\Effects.cs build\AssemblyInfo.cs
 if errorlevel 1 (
   echo FEHLER beim Bauen.
   if not "%1"=="ci" pause

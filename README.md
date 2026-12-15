@@ -23,6 +23,21 @@ Windows SmartScreen fragt bei unsignierten Programmen nach: „Weitere Informati
 - **Linksklick** auf das Mikrofon-Symbol neben der Uhr öffnet die **Einstellungen** (großes Fenster mit Live-Vorschau des Mikrofons): Farben, Helligkeit, Lautstärke-Anzeige, Teams & Anrufe, Energie & Autostart, Gerät & Protokoll. Änderungen wirken sofort und werden gespeichert.
 - **Rechtsklick** öffnet das **Schnellmenü**: Mikrofon stumm/an, Teams-Sync, Anruf-Effekt, Aus bei Sperre, Autostart, Protokoll, Helligkeit, Farbe sowie Neu verbinden und Beenden.
 
+## Effekte & Ereignisse
+
+Jedem Zustand (Normal, Mikrofon stumm, Lautsprecher stumm, Anruf, Teams-Meeting, Mikrofon in Benutzung) und jedem Ereignis kann eine feste Farbe oder ein Effekt zugeordnet werden – mit zwei Farben und Geschwindigkeit:
+Blinken, Atmen, Farbwechsel, Herzschlag, Blitz, Welle, Lauflicht, Füllen, Funkeln, Blaulicht, Feuer, Regenbogen, Regenbogen-Welle, Regenbogen blinkend.
+
+**Ereignisse** werden erkannt, wenn ein Programm in der Taskleiste blinkt oder eine Windows-Benachrichtigung zeigt. Vorbelegt: Claude, Teams-Nachricht, WhatsApp, Outlook (aus) und zwei eigene Regeln. Der Effekt läuft eine einstellbare Zeit oder bis das Programm geöffnet wird.
+
+**Von außen auslösen** (z. B. aus Skripten oder Hooks):
+
+```
+QuadCastSync.exe event claude
+QuadCastSync.exe effect breathe FF8800 000000 5 10   (Effekt, Farbe 1, Farbe 2, Geschwindigkeit 1-10, Sekunden)
+QuadCastSync.exe stop
+```
+
 Wichtige Ereignisse (Lücken beim Senden, Fehler, Neuverbindungen) werden immer in `QuadCastSync.log` im Programmordner protokolliert (mit `!` markiert). Für ein ausführliches Protokoll in den Einstellungen `Log=1` setzen.
 
 Bekommt das Mikrofon zu lange keinen Lichtbefehl, zeigt es kurz seine bunte Standard-Animation. Die aktuelle Farbe wird deshalb alle `KeepAliveMs` (Standard 300 ms) erneut gesendet.
