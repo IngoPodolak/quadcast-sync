@@ -20,14 +20,8 @@ Windows SmartScreen fragt bei unsignierten Programmen nach: „Weitere Informati
 
 ## Bedienung
 
-Rechtsklick auf das Symbol neben der Uhr:
-
-- Farbe der Lautstärke-Anzeige (aktuelle Farbe / Rot / Blau / Weiß)
-- Teams-Mikrofon synchronisieren an/aus
-- Mit Windows starten
-- Einstellungen öffnen / neu laden (Farben, Helligkeit, Anruf-Apps …)
-- Mikrofon neu verbinden
-- Protokoll öffnen
+- **Linksklick** auf das Mikrofon-Symbol neben der Uhr öffnet die **Einstellungen** (großes Fenster mit Live-Vorschau des Mikrofons): Farben, Helligkeit, Lautstärke-Anzeige, Teams & Anrufe, Energie & Autostart, Gerät & Protokoll. Änderungen wirken sofort und werden gespeichert.
+- **Rechtsklick** öffnet das **Schnellmenü**: Mikrofon stumm/an, Teams-Sync, Anruf-Effekt, Aus bei Sperre, Autostart, Protokoll, Helligkeit, Farbe sowie Neu verbinden und Beenden.
 
 Wichtige Ereignisse (Lücken beim Senden, Fehler, Neuverbindungen) werden immer in `QuadCastSync.log` im Programmordner protokolliert (mit `!` markiert). Für ein ausführliches Protokoll in den Einstellungen `Log=1` setzen.
 

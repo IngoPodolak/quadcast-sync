@@ -37,7 +37,7 @@ Source: "..\build\QuadCastSync.exe"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{userprograms}\{#AppName}"; Filename: "{app}\QuadCastSync.exe"
-Name: "{userprograms}\{#AppName} Einstellungen"; Filename: "notepad.exe"; Parameters: """{app}\QuadCastSync.ini"""
+Name: "{userprograms}\{#AppName} Einstellungsdatei"; Filename: "notepad.exe"; Parameters: """{app}\QuadCastSync.ini"""
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "QuadCastSync"; ValueData: """{app}\QuadCastSync.exe"""; Tasks: autostart

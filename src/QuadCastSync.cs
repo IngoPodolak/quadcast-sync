@@ -112,6 +112,7 @@ namespace QuadCastSync
         public bool OffWhenDisplayOff = true;
         public int KeepAliveMs = 300;
         public bool KeepAliveMigrated;
+        public int UiTour;
         public bool EnableLog = false;
 
         public const string DefaultText =
@@ -221,6 +222,7 @@ Log=0
                             case "offwhenlocked": c.OffWhenLocked = Bool(v); break;
                             case "offwhendisplayoff": c.OffWhenDisplayOff = Bool(v); break;
                             case "log": c.EnableLog = Bool(v); break;
+                            case "uitour": c.UiTour = int.Parse(v); break;
                             case "keepalivems":
                                 int ka = int.Parse(v);
                                 if (ka >= 1000) { ka = 300; c.KeepAliveMigrated = true; } // alter Standardwert war zu knapp
@@ -1303,7 +1305,7 @@ Log=0
     }
 
     // ------------------------------------------------------------------ Hauptprogramm
-    class App : ApplicationContext
+    class App : ApplicationContext, IHost
     {
         readonly string iniPath;
         Config cfg;
@@ -1322,7 +1324,6 @@ Log=0
         volatile bool displayOff, locked, suspended;
 
         bool winMicMuted, hwMuted, ringing;
-        ToolStripMenuItem teamsItem;
         readonly TeamsSync teams = new TeamsSync();
         bool prevTeamsFound, prevTeamsMuted, prevLocalMuted;
         DateTime lastPushToTeams = DateTime.MinValue;
@@ -1337,7 +1338,11 @@ Log=0
         string lastState = "";
         bool ngWarned;
         IntPtr iconHandle = IntPtr.Zero;
-        readonly ToolStripMenuItem stateItem, autoItem;
+        SettingsForm settingsForm;
+        Flyout flyout;
+        byte[] liveFrame;
+        string previewKind;
+        DateTime previewStart, previewUntil = DateTime.MinValue;
 
         public App()
         {
@@ -1351,49 +1356,25 @@ Log=0
             invoker = new Control();
             IntPtr forceHandle = invoker.Handle;
 
-            var menu = new ContextMenuStrip();
-            stateItem = new ToolStripMenuItem("Status: startet ...");
-            stateItem.Enabled = false;
-            menu.Items.Add(stateItem);
-            menu.Items.Add(new ToolStripSeparator());
-
-            var volMenu = new ToolStripMenuItem("Farbe der Lautstärke-Anzeige");
-            volMenu.DropDownItems.Add(VolItem("Aktuelle Farbe", "current"));
-            volMenu.DropDownItems.Add(VolItem("Rot", "red"));
-            volMenu.DropDownItems.Add(VolItem("Blau", "blue"));
-            volMenu.DropDownItems.Add(VolItem("Weiß", "white"));
-            volMenu.DropDownOpening += (s, e) =>
-            {
-                foreach (ToolStripMenuItem it in volMenu.DropDownItems) it.Checked = (string)it.Tag == cfg.VolumeColorMode;
-            };
-            menu.Items.Add(volMenu);
-
-            teamsItem = new ToolStripMenuItem("Teams-Mikrofon synchronisieren", null, (s, e) =>
-            {
-                cfg.TeamsSync = !cfg.TeamsSync;
-                Config.Set(iniPath, "TeamsSync", cfg.TeamsSync ? "1" : "0");
-                teamsItem.Checked = cfg.TeamsSync;
-            });
-            teamsItem.Checked = cfg.TeamsSync;
-            menu.Items.Add(teamsItem);
-
-            autoItem = new ToolStripMenuItem("Mit Windows starten", null, (s, e) => ToggleAutostart());
-            autoItem.Checked = IsAutostart();
-            menu.Items.Add(autoItem);
-            menu.Items.Add(new ToolStripSeparator());
-
-            menu.Items.Add(new ToolStripMenuItem("Einstellungen öffnen", null, (s, e) => OpenFile(iniPath)));
-            menu.Items.Add(new ToolStripMenuItem("Einstellungen neu laden", null, (s, e) => { cfg = Config.Load(iniPath); Log.Enabled = cfg.EnableLog; lastRefresh = DateTime.MinValue; }));
-            menu.Items.Add(new ToolStripMenuItem("Mikrofon neu verbinden", null, (s, e) => { Log.E("Neu verbinden (manuell)"); forceReopen = true; sendEvent.Set(); }));
-            menu.Items.Add(new ToolStripMenuItem("Protokoll öffnen", null, (s, e) => OpenFile(Log.FilePath)));
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(new ToolStripMenuItem("Beenden", null, (s, e) => Quit()));
+            try { using (var g = Graphics.FromHwnd(IntPtr.Zero)) Th.S = g.DpiX / 96f; } catch { }
 
             tray = new NotifyIcon();
-            tray.ContextMenuStrip = menu;
             tray.Text = "QuadCastSync";
             SetTrayIcon(Color.Gray);
             tray.Visible = true;
+            // Linksklick = Einstellungen, Rechtsklick = Schnellmenü
+            tray.MouseUp += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right) ShowFlyout();
+                else if (e.Button == MouseButtons.Left) OpenSettings();
+            };
+            if (cfg.UiTour < 1)
+            {
+                cfg.UiTour = 1;
+                Config.Set(iniPath, "UiTour", "1");
+                tray.ShowBalloonTip(8000, "QuadCastSync – neue Oberfläche",
+                    "Rechtsklick auf das Mikrofon-Symbol öffnet das Schnellmenü, Linksklick die Einstellungen.", ToolTipIcon.Info);
+            }
 
             try { audio = new Audio(); audio.Refresh(cfg.MicName); }
             catch (Exception ex) { Log.W("Windows-Audio nicht verfügbar: " + ex.Message); audio = null; }
@@ -1458,6 +1439,7 @@ Log=0
 
             string state;
             byte[] frame = Render(now, out state);
+            liveFrame = ApplyBrightness(frame);
             Submit(frame);
 
             if (state != lastState)
@@ -1470,7 +1452,6 @@ Log=0
             {
                 lastTrayText = now;
                 string conn = mic.IsOpen ? "" : " – Mikrofon nicht verbunden";
-                stateItem.Text = "Status: " + state + conn;
                 string t = "QuadCastSync: " + state + conn;
                 tray.Text = t.Length > 63 ? t.Substring(0, 63) : t;
             }
@@ -1645,6 +1626,21 @@ Log=0
                 }
                 layoutPreviewStart = DateTime.MinValue;
             }
+            if (now < previewUntil)
+            {
+                state = "Vorschau";
+                switch (previewKind)
+                {
+                    case "micmute": return Solid(cfg.ColorMute);
+                    case "spkmute": return Solid(cfg.ColorSpeakerMute);
+                    case "call": return Rainbow(now);
+                    case "volume":
+                        double ms = (now - previewStart).TotalMilliseconds;
+                        double ph = (ms % 2000) / 1000.0;
+                        return Bar(ph <= 1 ? ph : 2 - ph, VolumeColor());
+                    default: return Solid(cfg.ColorNormal);
+                }
+            }
             bool standby = suspended || (cfg.OffWhenDisplayOff && displayOff) || (cfg.OffWhenLocked && locked);
             if (standby) { state = "Standby (aus)"; return Solid(0); }
             if (ringing) { state = "Anruf"; return Rainbow(now); }
@@ -1684,6 +1680,12 @@ Log=0
 
         byte[] VolumeFrame()
         {
+            if (shownSpkMute) return Bar(Math.Max(shownVol, 0.1), cfg.ColorVolumeMuted);
+            return Bar(shownVol, VolumeColor());
+        }
+
+        int VolumeColor()
+        {
             int col;
             switch (cfg.VolumeColorMode)
             {
@@ -1693,8 +1695,7 @@ Log=0
                 case "custom": col = cfg.ColorVolume; break;
                 default: col = CurrentColor(); break;
             }
-            if (shownSpkMute) return Bar(Math.Max(shownVol, 0.1), cfg.ColorVolumeMuted);
-            return Bar(shownVol, col);
+            return col;
         }
 
         static byte[] Rainbow(DateTime now)
@@ -2035,19 +2036,121 @@ Log=0
                 }
             }
             catch (Exception ex) { Log.W("Autostart: " + ex.Message); }
-            autoItem.Checked = IsAutostart();
+        }
+
+        // ---------------- Schnittstelle für die Oberfläche (Ui.cs)
+        public Config Cfg { get { return cfg; } }
+        public byte[] LiveFrame { get { return liveFrame; } }
+        public string State { get { return lastState ?? ""; } }
+        public bool Connected { get { return mic.IsOpen; } }
+        public bool MicMuted { get { return winMicMuted || hwMuted; } }
+        public string Version { get { return Application.ProductVersion; } }
+        public bool Autostart { get { return IsAutostart(); } set { if (value != IsAutostart()) ToggleAutostart(); } }
+
+        public void Save(string key, string value)
+        {
+            Config.Set(iniPath, key, value);
+            Log.W("Einstellung " + key + " = " + value);
+            if (key == "Log") Log.Enabled = cfg.EnableLog;
+            if (key == "MicName") lastRefresh = DateTime.MinValue;
+        }
+
+        public void Preview(string what)
+        {
+            previewKind = what;
+            previewStart = DateTime.Now;
+            previewUntil = previewStart.AddMilliseconds(what == "call" || what == "volume" ? 4000 : 2000);
+        }
+
+        public void ToggleMicMute()
+        {
+            bool target = !(winMicMuted || hwMuted);
+            if (audio != null && audio.SetMicMute(target)) winMicMuted = target;
+            if (!target && hwMuted)
+                tray.ShowBalloonTip(5000, "QuadCastSync", "Das Mikrofon ist am Gerät stumm geschaltet – oben auf das Mikrofon tippen.", ToolTipIcon.Info);
+        }
+
+        public void Reconnect() { Log.E("Neu verbinden (manuell)"); forceReopen = true; sendEvent.Set(); }
+        public void OpenLog() { if (!File.Exists(Log.FilePath)) Log.E("Protokoll angelegt"); OpenFile(Log.FilePath); }
+        public void OpenIni() { OpenFile(iniPath); }
+
+        public void OpenSettings()
+        {
+            if (settingsForm == null || settingsForm.IsDisposed)
+            {
+                settingsForm = new SettingsForm(this);
+                settingsForm.FormClosed += (s, e) => settingsForm = null;
+                settingsForm.Show();
+            }
+            else
+            {
+                if (settingsForm.WindowState == FormWindowState.Minimized) settingsForm.WindowState = FormWindowState.Maximized;
+                settingsForm.SyncAll();
+                settingsForm.Show();
+            }
+            settingsForm.Activate();
+            try { UiNative.SetForegroundWindow(settingsForm.Handle); } catch { }
+        }
+
+        void ShowFlyout()
+        {
+            if (flyout == null || flyout.IsDisposed) flyout = new Flyout(this);
+            if (flyout.Visible) { flyout.Hide(); return; }
+            flyout.ShowNearTray();
+        }
+
+        // Position einer LED im Raster für die Live-Vorschau
+        public void LedGrid(int i, out int col, out int row, out int cols, out int rows)
+        {
+            string l = cfg.LedLayout ?? "";
+            int len = l.StartsWith("col18") ? 18 : (l.Contains("12") ? 12 : 9);
+            int n = MicDevice.LedCount;
+            if (l.StartsWith("row"))
+            {
+                cols = len; rows = n / len;
+                col = i % len;
+                int r = i / len;
+                row = l.EndsWith("top") ? r : rows - 1 - r;
+            }
+            else
+            {
+                cols = n / len; rows = len;
+                col = i / len;
+                int r = i % len;
+                bool fromTop = l.EndsWith("top") || (l.EndsWith("snake") && col % 2 == 0) || (l.EndsWith("snakeup") && col % 2 == 1);
+                row = fromTop ? r : len - 1 - r;
+            }
         }
 
         void SetTrayIcon(Color c)
         {
-            using (var bmp = new Bitmap(16, 16))
+            int sz = Math.Max(16, SystemInformation.SmallIconSize.Width);
+            using (var bmp = new Bitmap(sz, sz))
             {
                 using (var g = Graphics.FromImage(bmp))
                 {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.Clear(Color.Transparent);
-                    using (var b = new SolidBrush(c)) g.FillEllipse(b, 1, 1, 13, 13);
-                    using (var p = new Pen(Color.FromArgb(110, 110, 110))) g.DrawEllipse(p, 1, 1, 13, 13);
+                    float u = sz / 16f;
+                    // kleines Mikrofon: Kopf in Zustandsfarbe, Ständer grau
+                    var head = new RectangleF(4.5f * u, 0.5f * u, 7f * u, 10.5f * u);
+                    using (var p = new GraphicsPath())
+                    {
+                        float r = head.Width;
+                        p.AddArc(head.Left, head.Top, r, r, 180, 180);
+                        p.AddArc(head.Left, head.Bottom - r, r, r, 0, 180);
+                        p.CloseFigure();
+                        bool dark = c.R + c.G + c.B < 90;
+                        using (var b = new SolidBrush(dark ? Color.FromArgb(45, 45, 45) : c)) g.FillPath(b, p);
+                        using (var pen = new Pen(dark ? Color.FromArgb(150, 150, 150) : Color.FromArgb(40, 40, 40), 1f * u)) g.DrawPath(pen, p);
+                        if (dark)
+                            using (var pen = new Pen(Color.FromArgb(255, 31, 61), 1.6f * u)) g.DrawLine(pen, 3f * u, 12f * u, 13f * u, 1.5f * u);
+                    }
+                    using (var pen = new Pen(Color.FromArgb(150, 150, 150), 1.4f * u))
+                    {
+                        g.DrawLine(pen, 8f * u, 11f * u, 8f * u, 14f * u);
+                        g.DrawLine(pen, 5f * u, 15f * u, 11f * u, 15f * u);
+                    }
                 }
                 IntPtr h = bmp.GetHicon();
                 tray.Icon = Icon.FromHandle(h);
@@ -2056,9 +2159,11 @@ Log=0
             }
         }
 
-        void Quit()
+        public void Quit()
         {
-            Log.W("Beendet");
+            Log.E("Beendet");
+            try { if (flyout != null) { flyout.Close(); flyout = null; } } catch { }
+            try { if (settingsForm != null) { settingsForm.Close(); settingsForm = null; } } catch { }
             running = false;
             timer.Stop();
             sendEvent.Set();
@@ -2086,6 +2191,7 @@ Log=0
                     MessageBox.Show("QuadCastSync läuft bereits (Symbol im Infobereich neben der Uhr).", "QuadCastSync");
                     return;
                 }
+                try { UiNative.SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.Run(new App());
