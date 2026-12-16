@@ -1525,6 +1525,7 @@ Log=0
                 }
                 SyncTeams(now);
                 UpdateForeground(now);
+                UpdateRunning(now);
                 CheckAudioCues(now);
                 CheckNotification(now);
                 bool r = cfg.CallEffect && ringingFlag;
@@ -1745,9 +1746,9 @@ Log=0
             if (activeRule != null) { state = "Benachrichtigung: " + activeRule.Name; return FxFrame(activeRule.Fx, now); }
             if (winMicMuted || hwMuted) { state = "Mikrofon stumm"; return FxFrame(cfg.Fx["micmute"], now); }
             if (lastSpkMute) { state = "Lautsprecher stumm"; return FxFrame(cfg.Fx["spkmute"], now); }
-            if (cfg.NotifyEnabled && fgProc.Length > 0)
+            if (cfg.NotifyEnabled)
                 foreach (var rule in cfg.Rules)
-                    if (rule.Fx.Enabled && rule.FocusSolid && rule.Hits(fgProc)) { state = rule.Name + " geöffnet"; return Solid(rule.Fx.C1); }
+                    if (rule.Fx.Enabled && SolidActive(rule)) { state = rule.Name + " aktiv"; return Solid(rule.Fx.C1); }
             if (cfg.Fx["meeting"].Enabled && cfg.TeamsSync && teams.Found) { state = "Im Meeting"; return FxFrame(cfg.Fx["meeting"], now); }
             if (cfg.Fx["onair"].Enabled && calls.AnyCapture) { state = "Mikrofon in Benutzung"; return FxFrame(cfg.Fx["onair"], now); }
             state = "Aktiv";
@@ -1813,6 +1814,29 @@ Log=0
             lastFgCheck = now;
             IntPtr h = Notifier.ForegroundWindow();
             if (h != lastFgHwnd) { lastFgHwnd = h; fgProc = Notifier.ProcessOf(h); }
+        }
+
+        // Ist das Programm der Regel gerade "aktiv" für die feste Farbe?
+        bool SolidActive(NotifyRule rule)
+        {
+            if (rule.SolidMode <= 0 || rule.Keywords().Length == 0) return false;
+            if (fgProc.Length > 0 && rule.Hits(fgProc)) return true;
+            if (rule.SolidMode >= 2) foreach (var c in calls.Capturing) if (rule.Hits(c)) return true;
+            if (rule.SolidMode >= 3) foreach (var pn in runningProcs) if (rule.Hits(pn)) return true;
+            return false;
+        }
+
+        HashSet<string> runningProcs = new HashSet<string>();
+        DateTime lastProcScan;
+        void UpdateRunning(DateTime now)
+        {
+            bool need = false;
+            foreach (var r in cfg.Rules) if (r.Fx.Enabled && r.SolidMode >= 3) need = true;
+            if (!need || (now - lastProcScan).TotalSeconds < 3) return;
+            lastProcScan = now;
+            var set = new HashSet<string>();
+            try { foreach (var p in Process.GetProcesses()) { try { set.Add(p.ProcessName.ToLowerInvariant()); } catch { } p.Dispose(); } } catch { }
+            runningProcs = set;
         }
 
         void CheckNotification(DateTime now)
@@ -2056,7 +2080,7 @@ Log=0
                 Thread.Sleep(300);
                 bool onair = cfg.Fx["onair"].Enabled;
                 bool cue = false;
-                if (cfg.NotifyEnabled) foreach (var rr in cfg.Rules) if (rr.Fx.Enabled && rr.AudioCue) cue = true;
+                if (cfg.NotifyEnabled) foreach (var rr in cfg.Rules) if (rr.Fx.Enabled && (rr.AudioCue || rr.SolidMode == 2)) cue = true;
                 if (!cfg.CallEffect && !onair && !cue) { ringingFlag = false; calls.AnyCapture = false; continue; }
                 try
                 {

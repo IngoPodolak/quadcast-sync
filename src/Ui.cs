@@ -1205,7 +1205,9 @@ namespace QuadCastSync
             dur.Min = 0; dur.Max = 120; dur.Step = 2;
             dur.Format = v => v == 0 ? "bis geöffnet" : v + " s";
             var focus = new Toggle();
-            var solid = new Toggle();
+            var solid = new Segmented();
+            solid.Keys = new string[] { "0", "1", "2", "3" };
+            solid.Labels = new string[] { "Aus", "Im Vordergrund", "+ Sprachchat", "Immer wenn offen" };
             var cue = new Toggle();
             var master = TogCfg("NotifyEnabled", c => c.NotifyEnabled, (c, v) => c.NotifyEnabled = v);
 
@@ -1223,7 +1225,7 @@ namespace QuadCastSync
                 .Add("Erkennen an", match, true, "Programmname oder Text der Meldung, durch Komma getrennt")
                 .Add("Dauer", dur, true, null)
                 .Add("Stoppen, sobald das Programm geöffnet wird", focus)
-                .Add("Einfarbig leuchten, solange es geöffnet ist", solid, false, "In Farbe 1, z. B. während du mit Claude chattest")
+                .Add("Einfarbig in Farbe 1 leuchten", solid, true, "z. B. während du mit Claude chattest – auch im Hintergrund per Sprachchat oder immer, wenn das Programm läuft")
                 .Add("Auf kurzen Signalton reagieren", cue, false, "Erkennt „fertig“ am Ton des Programms im Hintergrund")
                 .Add("Ereignisse überhaupt erkennen", master, false, "Taskleisten-Blinken und Windows-Benachrichtigungen");
             var cardHelp = new Card("Von außen auslösen")
@@ -1260,7 +1262,7 @@ namespace QuadCastSync
                 if (rule != null)
                 {
                     name.Value = rule.Name; match.Value = rule.Match; dur.Value = rule.Seconds; focus.On = rule.UntilFocus;
-                    solid.On = rule.FocusSolid; cue.On = rule.AudioCue;
+                    solid.Value = rule.SolidMode.ToString(); cue.On = rule.AudioCue;
                 }
                 cardFx.Title = "Effekt – " + list.LabelOf(fxSel);
                 cardFx.Invalidate();
@@ -1296,7 +1298,7 @@ namespace QuadCastSync
             dur.Changed += (s, e) => { var r = CurRule(); if (r != null && !loading) r.Seconds = dur.Value; };
             dur.Committed += (s, e) => changed();
             focus.Changed += (s, e) => { var r = CurRule(); if (r != null) { r.UntilFocus = focus.On; changed(); } };
-            solid.Changed += (s, e) => { var r = CurRule(); if (r != null) { r.FocusSolid = solid.On; changed(); } };
+            solid.Changed += (s, e) => { var r = CurRule(); if (r != null) { r.SolidMode = int.Parse(solid.Value); changed(); } };
             cue.Changed += (s, e) => { var r = CurRule(); if (r != null) { r.AudioCue = cue.On; changed(); } };
             syncers.Add(load);
         }

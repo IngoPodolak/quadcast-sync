@@ -52,7 +52,8 @@ namespace QuadCastSync
         public string Name = "", Match = "";
         public int Seconds = 8;          // 0 = bis das Programm geöffnet wird
         public bool UntilFocus = true;
-        public bool FocusSolid;   // feste Farbe, solange das Programm im Vordergrund ist
+        // feste Farbe 1: 0 = aus, 1 = im Vordergrund, 2 = im Vordergrund oder bei Sprachgespräch, 3 = solange das Programm läuft
+        public int SolidMode;
         public bool AudioCue;     // kurzer Signalton des Programms im Hintergrund löst aus
         public Fx Fx = new Fx("blink", 0xFFFFFF, 0, 5);
 
@@ -74,7 +75,7 @@ namespace QuadCastSync
         {
             return (Fx.Enabled ? "1" : "0") + "|" + Clean(Name) + "|" + Clean(Match) + "|" + Seconds + "|" + (UntilFocus ? "1" : "0") + "|" +
                    Fx.Type + "," + Fx.C1.ToString("X6") + "," + Fx.C2.ToString("X6") + "," + Fx.Speed + "|" +
-                   (FocusSolid ? "1" : "0") + "|" + (AudioCue ? "1" : "0");
+                   SolidMode + "|" + (AudioCue ? "1" : "0") + "|2";
         }
         static string Clean(string s) { return (s ?? "").Replace("|", " ").Replace("\r", " ").Replace("\n", " ").Trim(); }
 
@@ -92,7 +93,10 @@ namespace QuadCastSync
                 n.UntilFocus = p[4].Trim() == "1";
                 n.Fx = Fx.Parse("1," + p[5], r.Fx);
                 n.Fx.Enabled = p[0].Trim() == "1";
-                n.FocusSolid = p.Length > 6 ? p[6].Trim() == "1" : r.FocusSolid;
+                int sm;
+                n.SolidMode = p.Length > 6 && int.TryParse(p[6].Trim(), out sm) ? Math.Max(0, Math.Min(3, sm)) : r.SolidMode;
+                // Claude: bisher "nur Vordergrund" -> jetzt auch bei Sprachgespräch im Hintergrund
+                if (n.SolidMode == 1 && n.Name == "Claude" && p.Length < 9) n.SolidMode = 2;
                 n.AudioCue = p.Length > 7 ? p[7].Trim() == "1" : r.AudioCue;
                 return n;
             }
@@ -326,7 +330,7 @@ namespace QuadCastSync
         static NotifyRule Claude()
         {
             var r = NotifyRule.Make(true, "Claude", "claude", 0, true, new Fx("breathe", 0xD97757, 0x1A0904, 4));
-            r.FocusSolid = true;
+            r.SolidMode = 2;
             r.AudioCue = true;
             return r;
         }
