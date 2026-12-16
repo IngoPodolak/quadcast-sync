@@ -976,10 +976,19 @@ Log=0
 
         public volatile bool AnyCapture;
         bool anyCaptureScan;
+        // Pegel und Aufnahme je Programm (für Signalton-Erkennung)
+        public volatile Dictionary<string, float> Peaks = new Dictionary<string, float>();
+        public volatile HashSet<string> Capturing = new HashSet<string>();
+        Dictionary<string, float> peaksScan;
+        HashSet<string> capScan;
+        readonly Dictionary<int, string> names = new Dictionary<int, string>();
 
         public bool Update(Audio audio, Config cfg, bool diag)
         {
             anyCaptureScan = false;
+            peaksScan = new Dictionary<string, float>();
+            capScan = new HashSet<string>();
+            if (names.Count > 500) names.Clear();
             if ((DateTime.Now - cacheTime).TotalSeconds > 60) { cache.Clear(); cacheTime = DateTime.Now; }
             bool logNow = diag && (DateTime.Now - lastDiag).TotalSeconds >= 5;
             if (logNow) lastDiag = DateTime.Now;
@@ -988,6 +997,8 @@ Log=0
             Scan(audio, cfg, Audio.eRender, ref sound, ref capture, logNow);
             Scan(audio, cfg, Audio.eCapture, ref sound, ref capture, logNow);
             AnyCapture = anyCaptureScan;
+            Peaks = peaksScan;
+            Capturing = capScan;
 
             var now = DateTime.Now;
             if (capture) { soundStart = DateTime.MinValue; return false; }
@@ -1025,6 +1036,23 @@ Log=0
                         int state;
                         ctl.GetState(out state);
                         if (flow == Audio.eCapture && state == 1 && pid > 4 && pid != SelfPid) anyCaptureScan = true;
+                        if (pid > 4 && pid != SelfPid)
+                        {
+                            string pn;
+                            if (!names.TryGetValue((int)pid, out pn)) { pn = ProcName((int)pid); names[(int)pid] = pn; }
+                            if (pn.Length > 0)
+                            {
+                                if (flow == Audio.eCapture) { if (state == 1) capScan.Add(pn); }
+                                else
+                                {
+                                    var m = so as IAudioMeterInformation;
+                                    float pk = 0;
+                                    if (m != null) m.GetPeakValue(out pk);
+                                    float old;
+                                    if (!peaksScan.TryGetValue(pn, out old) || pk > old) peaksScan[pn] = pk;
+                                }
+                            }
+                        }
                         string app;
                         if (!Matches((int)pid, cfg, out app)) continue;
                         if (flow == Audio.eRender)
@@ -1496,6 +1524,8 @@ Log=0
                     PollAudio(now);
                 }
                 SyncTeams(now);
+                UpdateForeground(now);
+                CheckAudioCues(now);
                 CheckNotification(now);
                 bool r = cfg.CallEffect && ringingFlag;
                 if (r != ringing) { ringing = r; Log.W(r ? "Eingehender Anruf erkannt" : "Anruf-Klingeln beendet"); }
@@ -1715,6 +1745,9 @@ Log=0
             if (activeRule != null) { state = "Benachrichtigung: " + activeRule.Name; return FxFrame(activeRule.Fx, now); }
             if (winMicMuted || hwMuted) { state = "Mikrofon stumm"; return FxFrame(cfg.Fx["micmute"], now); }
             if (lastSpkMute) { state = "Lautsprecher stumm"; return FxFrame(cfg.Fx["spkmute"], now); }
+            if (cfg.NotifyEnabled && fgProc.Length > 0)
+                foreach (var rule in cfg.Rules)
+                    if (rule.Fx.Enabled && rule.FocusSolid && rule.Hits(fgProc)) { state = rule.Name + " geöffnet"; return Solid(rule.Fx.C1); }
             if (cfg.Fx["meeting"].Enabled && cfg.TeamsSync && teams.Found) { state = "Im Meeting"; return FxFrame(cfg.Fx["meeting"], now); }
             if (cfg.Fx["onair"].Enabled && calls.AnyCapture) { state = "Mikrofon in Benutzung"; return FxFrame(cfg.Fx["onair"], now); }
             state = "Aktiv";
@@ -1773,18 +1806,56 @@ Log=0
             Log.E("Ereignis: " + rule.Name + " (" + source + ")");
         }
 
+        IntPtr lastFgHwnd;
+        void UpdateForeground(DateTime now)
+        {
+            if ((now - lastFgCheck).TotalMilliseconds < 300) return;
+            lastFgCheck = now;
+            IntPtr h = Notifier.ForegroundWindow();
+            if (h != lastFgHwnd) { lastFgHwnd = h; fgProc = Notifier.ProcessOf(h); }
+        }
+
         void CheckNotification(DateTime now)
         {
             if (activeRule == null) return;
             if (now > notifyUntil) { activeRule = null; return; }
-            if (activeRule.UntilFocus && (now - notifyStart).TotalMilliseconds > 1500)
+            if (activeRule.UntilFocus && (now - notifyStart).TotalMilliseconds > 1500 && activeRule.Hits(fgProc))
             {
-                if ((now - lastFgCheck).TotalMilliseconds >= 300)
+                Log.W("Ereignis beendet, " + fgProc + " geöffnet");
+                activeRule = null;
+            }
+        }
+
+        // Kurzer Signalton eines Programms im Hintergrund = "fertig" (z. B. Claude-Antwort)
+        readonly Dictionary<NotifyRule, DateTime> cueStart = new Dictionary<NotifyRule, DateTime>();
+        readonly Dictionary<NotifyRule, DateTime> cueLast = new Dictionary<NotifyRule, DateTime>();
+        void CheckAudioCues(DateTime now)
+        {
+            if (!cfg.NotifyEnabled) return;
+            var peaks = calls.Peaks;
+            var cap = calls.Capturing;
+            foreach (var rule in cfg.Rules)
+            {
+                if (!rule.Fx.Enabled || !rule.AudioCue) continue;
+                bool sound = false, capturing = false;
+                foreach (var kv in peaks) if (kv.Value > 0.01f && rule.Hits(kv.Key)) sound = true;
+                foreach (var c in cap) if (rule.Hits(c)) capturing = true;
+                DateTime st, last;
+                bool has = cueStart.TryGetValue(rule, out st);
+                cueLast.TryGetValue(rule, out last);
+                if (sound)
                 {
-                    lastFgCheck = now;
-                    fgProc = Notifier.ForegroundProcess();
+                    if (!has) { cueStart[rule] = now; st = now; }
+                    cueLast[rule] = now;
+                    continue;
                 }
-                if (activeRule.Hits(fgProc)) { Log.W("Ereignis beendet, " + fgProc + " geöffnet"); activeRule = null; }
+                if (!has || (now - last).TotalMilliseconds < 900) continue;
+                cueStart.Remove(rule);
+                double dur = (last - st).TotalMilliseconds;
+                // nur kurze Töne (kein Sprachmodus, keine Musik), nicht während das Programm aufnimmt oder im Vordergrund ist
+                if (dur > 2500 || capturing || rule.Hits(fgProc)) { Log.W("Ton von " + rule.Name + " ignoriert (" + (int)dur + " ms)"); continue; }
+                if (activeRule == rule) continue;
+                TriggerRule(rule, "Signalton");
             }
         }
 
@@ -1982,9 +2053,11 @@ Log=0
             DateTime lastErr = DateTime.MinValue;
             while (running)
             {
-                Thread.Sleep(400);
+                Thread.Sleep(300);
                 bool onair = cfg.Fx["onair"].Enabled;
-                if (!cfg.CallEffect && !onair) { ringingFlag = false; calls.AnyCapture = false; continue; }
+                bool cue = false;
+                if (cfg.NotifyEnabled) foreach (var rr in cfg.Rules) if (rr.Fx.Enabled && rr.AudioCue) cue = true;
+                if (!cfg.CallEffect && !onair && !cue) { ringingFlag = false; calls.AnyCapture = false; continue; }
                 try
                 {
                     if (a == null) a = new Audio();

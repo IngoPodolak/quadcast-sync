@@ -52,6 +52,8 @@ namespace QuadCastSync
         public string Name = "", Match = "";
         public int Seconds = 8;          // 0 = bis das Programm geöffnet wird
         public bool UntilFocus = true;
+        public bool FocusSolid;   // feste Farbe, solange das Programm im Vordergrund ist
+        public bool AudioCue;     // kurzer Signalton des Programms im Hintergrund löst aus
         public Fx Fx = new Fx("blink", 0xFFFFFF, 0, 5);
 
         public string[] Keywords()
@@ -71,7 +73,8 @@ namespace QuadCastSync
         public string Serialize()
         {
             return (Fx.Enabled ? "1" : "0") + "|" + Clean(Name) + "|" + Clean(Match) + "|" + Seconds + "|" + (UntilFocus ? "1" : "0") + "|" +
-                   Fx.Type + "," + Fx.C1.ToString("X6") + "," + Fx.C2.ToString("X6") + "," + Fx.Speed;
+                   Fx.Type + "," + Fx.C1.ToString("X6") + "," + Fx.C2.ToString("X6") + "," + Fx.Speed + "|" +
+                   (FocusSolid ? "1" : "0") + "|" + (AudioCue ? "1" : "0");
         }
         static string Clean(string s) { return (s ?? "").Replace("|", " ").Replace("\r", " ").Replace("\n", " ").Trim(); }
 
@@ -89,6 +92,8 @@ namespace QuadCastSync
                 n.UntilFocus = p[4].Trim() == "1";
                 n.Fx = Fx.Parse("1," + p[5], r.Fx);
                 n.Fx.Enabled = p[0].Trim() == "1";
+                n.FocusSolid = p.Length > 6 ? p[6].Trim() == "1" : r.FocusSolid;
+                n.AudioCue = p.Length > 7 ? p[7].Trim() == "1" : r.AudioCue;
                 return n;
             }
             catch { return r; }
@@ -318,10 +323,18 @@ namespace QuadCastSync
             return new Fx();
         }
 
+        static NotifyRule Claude()
+        {
+            var r = NotifyRule.Make(true, "Claude", "claude", 0, true, new Fx("breathe", 0xD97757, 0x1A0904, 4));
+            r.FocusSolid = true;
+            r.AudioCue = true;
+            return r;
+        }
+
         public static NotifyRule[] DefaultRules()
         {
             return new NotifyRule[] {
-                NotifyRule.Make(true, "Claude", "claude", 0, true, new Fx("breathe", 0xD97757, 0x1A0904, 4)),
+                Claude(),
                 NotifyRule.Make(true, "Teams-Nachricht", "ms-teams,microsoft teams", 10, true, new Fx("blink", 0x6264A7, 0x000000, 4)),
                 NotifyRule.Make(true, "WhatsApp", "whatsapp", 10, true, new Fx("fade", 0x25D366, 0x003A14, 5)),
                 NotifyRule.Make(false, "Outlook / Mail", "outlook,olk", 10, true, new Fx("breathe", 0x0078D4, 0x000814, 5)),
@@ -468,6 +481,7 @@ namespace QuadCastSync
         }
 
         public static string ForegroundProcess() { return ProcessOf(N.GetForegroundWindow()); }
+        public static IntPtr ForegroundWindow() { return N.GetForegroundWindow(); }
 
         // Befehl an die laufende Instanz senden
         public static bool Send(string text)
