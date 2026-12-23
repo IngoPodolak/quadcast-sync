@@ -1746,6 +1746,11 @@ Log=0
             if (activeRule != null) { state = "Benachrichtigung: " + activeRule.Name; return FxFrame(activeRule.Fx, now); }
             if (winMicMuted || hwMuted) { state = "Mikrofon stumm"; return FxFrame(cfg.Fx["micmute"], now); }
             if (lastSpkMute) { state = "Lautsprecher stumm"; return FxFrame(cfg.Fx["spkmute"], now); }
+            if (avatarTalk && cfg.Fx["avatar"].Enabled)
+            {
+                if ((now - avatarAt).TotalMinutes > 30) avatarTalk = false; // Sicherheit, falls "aus" nie ankommt
+                else { state = "Gespräch mit Avatar"; return FxFrame(cfg.Fx["avatar"], now); }
+            }
             if (cfg.NotifyEnabled)
                 foreach (var rule in cfg.Rules)
                     if (rule.Fx.Enabled && SolidActive(rule)) { state = rule.Name + " aktiv"; return Solid(rule.Fx.C1); }
@@ -1885,6 +1890,10 @@ Log=0
 
         public void StopEffect() { activeRule = null; previewUntil = DateTime.MinValue; }
 
+        // Gespräch mit dem Avatar (gemeldet von der Avatar-App: "QuadCastSync.exe avatar on|off")
+        bool avatarTalk;
+        DateTime avatarAt;
+
         // Befehle von außen, z. B.  QuadCastSync.exe event claude  |  effect breathe FF8800 000000 5 10  |  stop  |  settings
         public void RunCommand(string cmd)
         {
@@ -1892,11 +1901,17 @@ Log=0
             foreach (var x in (cmd ?? "").Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) p.Add(x.TrimStart('-', '/').Trim('"'));
             if (p.Count == 0) { OpenSettings(); return; }
             string verb = p[0].ToLowerInvariant();
-            Log.E("Befehl: " + cmd);
+            if (verb == "avatar") Log.W("Befehl: " + cmd); else Log.E("Befehl: " + cmd);
             try
             {
                 if (verb == "settings" || verb == "einstellungen") OpenSettings();
                 else if (verb == "stop") StopEffect();
+                else if (verb == "avatar")
+                {
+                    string a = p.Count > 1 ? p[1].ToLowerInvariant() : "on";
+                    avatarTalk = !(a == "off" || a == "aus" || a == "idle" || a == "0");
+                    avatarAt = DateTime.Now;
+                }
                 else if (verb == "event" || verb == "ereignis")
                 {
                     string name = p.Count > 1 ? string.Join(" ", p.GetRange(1, p.Count - 1).ToArray()).ToLowerInvariant() : "";
@@ -1962,6 +1977,8 @@ Log=0
                 case "custom": col = cfg.ColorVolume; break;
                 default: col = CurrentColor(); break;
             }
+            // Mikrofon stumm mit Farbe "aus": Balken trotzdem sichtbar, in der Normalfarbe
+            if ((col & 0xFFFFFF) == 0) col = cfg.ColorNormal != 0 ? cfg.ColorNormal : 0xFFFFFF;
             return col;
         }
 
@@ -2510,6 +2527,8 @@ Log=0
                 try { UiNative.SetProcessDPIAware(); } catch { }
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
+                // Statusmeldungen der Avatar-App sollen QuadCastSync nicht von selbst starten
+                if (cmd.ToLowerInvariant().TrimStart('-', '/').StartsWith("avatar")) return;
                 var app = new App();
                 if (cmd.Length > 0) app.RunCommand(cmd);
                 Application.Run(app);

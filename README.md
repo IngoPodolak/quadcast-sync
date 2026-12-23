@@ -30,6 +30,8 @@ Blinken, Atmen, Farbwechsel, Herzschlag, Blitz, Welle, Lauflicht, Füllen, Funke
 
 **Ereignisse** werden erkannt, wenn ein Programm in der Taskleiste blinkt oder eine Windows-Benachrichtigung zeigt. Vorbelegt: Claude, Teams-Nachricht, WhatsApp, Outlook (aus) und zwei eigene Regeln. Der Effekt läuft eine einstellbare Zeit oder bis das Programm geöffnet wird.
 
+**Gespräch mit dem Avatar:** Die Avatar-App meldet ein laufendes Gespräch mit `QuadCastSync.exe avatar on` bzw. `avatar off`; das Mikro leuchtet dann in der Farbe des Zustands „Gespräch mit Avatar“ (Standard blau).
+
 **Von außen auslösen** (z. B. aus Skripten oder Hooks):
 
 ```

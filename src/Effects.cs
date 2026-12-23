@@ -284,7 +284,7 @@ namespace QuadCastSync
     // ------------------------------------------------------------------ Auslöser (Zustände und Ereignisse)
     static class Triggers
     {
-        public static readonly string[] StateIds = { "normal", "micmute", "spkmute", "call", "meeting", "onair" };
+        public static readonly string[] StateIds = { "normal", "micmute", "spkmute", "call", "avatar", "meeting", "onair" };
         public static string Label(string id)
         {
             switch (id)
@@ -294,6 +294,7 @@ namespace QuadCastSync
                 case "spkmute": return "Lautsprecher stumm";
                 case "call": return "Eingehender Anruf";
                 case "meeting": return "Im Teams-Meeting";
+                case "avatar": return "Gespräch mit Avatar";
                 case "onair": return "Mikrofon in Benutzung";
                 default: return id;
             }
@@ -307,6 +308,7 @@ namespace QuadCastSync
                 case "spkmute": return "Lautsprecher in Windows stumm";
                 case "call": return "Teams/WhatsApp klingelt";
                 case "meeting": return "Teams-Meeting erkannt (Teams-Sync an)";
+                case "avatar": return "Avatar-App meldet ein laufendes Gespräch";
                 case "onair": return "Ein Programm nimmt gerade auf";
                 default: return "";
             }
@@ -322,6 +324,7 @@ namespace QuadCastSync
                 case "spkmute": return new Fx("solid", 0xFFFFFF, 0x000000, 4);
                 case "call": return new Fx("rainbowblink", 0xFF00C8, 0x000000, 6);
                 case "meeting": { var f = new Fx("breathe", 0xFF0000, 0x300000, 3); f.Enabled = false; return f; }
+                case "avatar": return new Fx("solid", 0x0050FF, 0x000A30, 4);
                 case "onair": { var f = new Fx("solid", 0xFF0000, 0x000000, 3); f.Enabled = false; return f; }
             }
             return new Fx();
