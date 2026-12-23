@@ -1898,7 +1898,8 @@ Log=0
         public void RunCommand(string cmd)
         {
             var p = new List<string>();
-            foreach (var x in (cmd ?? "").Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) p.Add(x.TrimStart('-', '/').Trim('"'));
+            cmd = (cmd ?? "").Replace("\0", " ").Trim();
+            foreach (var x in cmd.Split(new char[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)) p.Add(x.TrimStart('-', '/').Trim('"'));
             if (p.Count == 0) { OpenSettings(); return; }
             string verb = p[0].ToLowerInvariant();
             Log.E("Befehl: " + cmd);

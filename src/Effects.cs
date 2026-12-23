@@ -404,7 +404,8 @@ namespace QuadCastSync
                 try
                 {
                     var cds = (N.COPYDATASTRUCT)Marshal.PtrToStructure(m.LParam, typeof(N.COPYDATASTRUCT));
-                    string s = Marshal.PtrToStringUni(cds.lpData, cds.cbData / 2);
+                    // die Länge enthält das abschließende Nullzeichen – abschneiden, sonst wird z. B. "off" nicht erkannt
+                    string s = Marshal.PtrToStringUni(cds.lpData, cds.cbData / 2).TrimEnd('\0').Trim();
                     if (Command != null) Command(s);
                     m.Result = (IntPtr)1;
                     return;
