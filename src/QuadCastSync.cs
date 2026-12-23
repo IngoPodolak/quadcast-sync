@@ -1901,7 +1901,7 @@ Log=0
             foreach (var x in (cmd ?? "").Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) p.Add(x.TrimStart('-', '/').Trim('"'));
             if (p.Count == 0) { OpenSettings(); return; }
             string verb = p[0].ToLowerInvariant();
-            if (verb == "avatar") Log.W("Befehl: " + cmd); else Log.E("Befehl: " + cmd);
+            Log.E("Befehl: " + cmd);
             try
             {
                 if (verb == "settings" || verb == "einstellungen") OpenSettings();
