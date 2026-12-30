@@ -1,0 +1,4 @@
+#!/bin/sh
+# QuadCastSync für Linux – Start und Befehle (z. B. "quadcast-sync settings", "quadcast-sync avatar on")
+# -I: nur die installierte Programmkopie laden (nichts aus dem aktuellen Ordner)
+exec /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, "/usr/lib/quadcast-sync"); sys.argv[0] = "quadcast-sync"; from quadcast_sync.app import main; main()' "$@"

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=QuadCastSync
+GenericName=Mikrofon-Licht
+Comment=Licht und Stummschaltung des HyperX QuadCast 2 S
+Exec=quadcast-sync settings
+Icon=quadcast-sync
+Terminal=false
+Categories=AudioVideo;Audio;Settings;HardwareSettings;
+Keywords=HyperX;QuadCast;Mikrofon;Licht;RGB;
+StartupNotify=false

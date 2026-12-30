@@ -52,3 +52,8 @@ Versionsnummer in der Datei `VERSION` erhöhen und auf `main` pushen – GitHub 
 
 - Das Lichtprotokoll des QuadCast 2 S stammt aus dem OpenRGB-Projekt (HyperXMicrophoneV2Controller).
 - Teams wird über die Windows-Bedienungshilfen gesteuert (Mikrofon-Knopf im Meeting-Fenster), da Microsoft die Drittanbieter-API für Meeting-Steuerung 2026 abgeschaltet hat.
+
+## Linux (Zorin OS, Ubuntu, …)
+
+Für Linux gibt es eine eigene Version mit derselben Oberfläche und denselben Einstellungen: Im Release liegt neben dem Windows-Installer `quadcast-sync_<version>_all.deb`. Details siehe [linux/README.md](linux/README.md).
+

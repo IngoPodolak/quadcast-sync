@@ -51,3 +51,35 @@ jobs:
           files: dist/*.exe
           generate_release_notes: true
           make_latest: true
+
+  linux:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Version bestimmen
+        run: |
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then v="${GITHUB_REF#refs/tags/v}"; else v="$(tr -d '[:space:]' < VERSION)"; fi
+          echo "APP_VERSION=$v" >> "$GITHUB_ENV"
+
+      - name: Linux-Version prüfen
+        run: |
+          python3 -m py_compile linux/quadcast_sync/*.py
+          python3 linux/tests/test_basics.py
+
+      - name: Paket bauen (.deb)
+        run: sh linux/packaging/build-deb.sh "$APP_VERSION" dist
+
+      - name: Paket als Artefakt hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: quadcast-sync-deb
+          path: dist/*.deb
+
+      - name: Paket zum Release hinzufügen
+        if: startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.APP_VERSION }}
+          files: dist/*.deb
