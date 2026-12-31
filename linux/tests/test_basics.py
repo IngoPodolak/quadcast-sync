@@ -46,6 +46,24 @@ assert got[0][:3] == bytes([0x44, 0x01, 0x06])
 assert got[1][:3] == bytes([0x44, 0x02, 0]) and got[1][4:7] == frame[0:3]
 assert got[6][2] == 5 and got[6][4:7] == frame[300:303]
 
+# Bestätigung ohne Report-ID-Byte (Kennung an Stelle 13) wird ebenfalls erkannt
+c2, d2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+def device2():
+    while True:
+        try:
+            pk = d2.recv(200)
+        except OSError:
+            return
+        if not pk:
+            return
+        ack = bytearray(64); ack[13] = pk[0]; ack[14] = pk[1]
+        d2.send(bytes(ack))
+threading.Thread(target=device2, daemon=True).start()
+m2 = MicDevice(lambda rd, r: None)
+m2.light, m2.light_fd, m2.out_len = info, c2.fileno(), 64
+m2.light_reader = Reader(info, c2.fileno(), m2._light_report); m2.light_reader.start()
+assert m2.send_frame(frame) and m2.ack_mode and m2.ack_misses == 0 and m2.acks_seen >= 7
+
 # Effekte: jedes liefert 108 LEDs
 mp = E.LedMap("col9snakeup")
 assert mp.cols == 12 and mp.rows == 9

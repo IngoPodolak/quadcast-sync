@@ -191,6 +191,8 @@ class MicDevice:
         self.out_len = 64
         self.device_list = "(noch nicht gesucht)"
         self.denied = False
+        self.extra = []        # weitere Licht-Kandidaten, wenn keiner antwortet
+        self.acks_seen = 0
 
     @property
     def is_open(self):
@@ -206,8 +208,13 @@ class MicDevice:
         self.device_list = "\n".join("   " + d.short for d in mine) or "(kein QuadCast gefunden)"
         if not mine:
             return False
-        log.w("QuadCast gefunden:\n" + self.device_list)
-        cands = [d for d in mine if (d.desc.top_page or 0) >= 0xFF00]
+        log.e("QuadCast-Schnittstellen:\n" + "\n".join(
+            "   %s  IDs=%s  Output(0x44)=%d Byte  Output gesamt=%s" % (d.short, d.desc.has_ids, d.desc.out_len(REPORT_ID),
+                                                               {("%02X" % k): (v + 7) // 8 for k, v in d.desc.out_bits.items()})
+            for d in mine))
+        cands = [d for d in mine if (d.desc.top_page or 0) >= 0xFF00 and max([0] + list(d.desc.out_bits.values())) >= 63 * 8]
+        if not cands:
+            cands = [d for d in mine if (d.desc.top_page or 0) >= 0xFF00]
         cands.sort(key=lambda d: 0 if d.pid == 0x02B5 else 1)
         fallback = None
         for c in cands:
@@ -220,7 +227,18 @@ class MicDevice:
         if not self.is_open and fallback is not None:
             self._try_light(fallback)
             self.ack_mode = False
-            log.w("Licht-Schnittstelle antwortet nicht, sende ohne Bestätigung: " + fallback.short)
+            # niemand bestätigt: an alle beschreibbaren Licht-Kandidaten senden, eine davon ist die richtige
+            for c in cands:
+                if c.node == fallback.node:
+                    continue
+                try:
+                    self.extra.append((c, os.open(c.node, os.O_RDWR | os.O_NONBLOCK)))
+                except OSError:
+                    pass
+            log.e("Licht-Schnittstelle antwortet nicht, sende ohne Bestätigung an: " +
+                  ", ".join([fallback.short] + [c.short for c, _ in self.extra]))
+        elif self.is_open:
+            log.e("Licht-Schnittstelle bestätigt: " + self.light.short)
         if not self.is_open:
             if self.denied:
                 log.e("Kein Zugriff auf das Mikrofon (/dev/hidraw). Ist die udev-Regel installiert? Danach Mikro neu einstecken.")
@@ -266,8 +284,18 @@ class MicDevice:
         except queue.Empty:
             return 1
 
-    def _light_report(self, rd, r):
+    @staticmethod
+    def _ack_of(r):
+        """(Kennung, Befehl) einer Bestätigung – Linux liefert je nach Schnittstelle mit oder ohne Report-ID-Byte."""
         if len(r) > 15 and r[14] == REPORT_ID:
+            return r[14], r[15]
+        if len(r) > 14 and r[13] == REPORT_ID:
+            return r[13], r[14]
+        return None
+
+    def _light_report(self, rd, r):
+        if self._ack_of(r):
+            self.acks_seen += 1
             try:
                 self.acks.put_nowait(r)
             except queue.Full:
@@ -284,6 +312,11 @@ class MicDevice:
 
     def _write(self, packet):
         buf = bytes(packet) + bytes(max(0, 1 + self.out_len - len(packet)))
+        for c, fd in self.extra:
+            try:
+                os.write(fd, bytes(packet) + bytes(max(0, 1 + max(63, c.desc.out_len(REPORT_ID)) - len(packet))))
+            except OSError:
+                pass
         for attempt in range(3):
             try:
                 os.write(self.light_fd, buf)
@@ -310,7 +343,8 @@ class MicDevice:
                 r = self.acks.get(timeout=left)
             except queue.Empty:
                 break
-            if r[14] == packet[0] and r[15] == packet[1]:
+            a = self._ack_of(r)
+            if a and a[0] == packet[0] and a[1] == packet[1]:
                 self.ack_misses = 0
                 return True
         self.ack_misses += 1
@@ -339,6 +373,14 @@ class MicDevice:
                     return False
             return True
 
+    def _close_extra(self):
+        for _, fd in self.extra:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        self.extra = []
+
     def _close_light(self):
         if self.light_reader:
             self.light_reader.stopping = True
@@ -359,4 +401,5 @@ class MicDevice:
                 except OSError:
                     pass
             self.readers = []
+            self._close_extra()
             self._close_light()
