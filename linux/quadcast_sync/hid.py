@@ -25,8 +25,7 @@ class Desc:
 
     def frame(self, packet):
         """Paket auf die Länge bringen, die die Schnittstelle erwartet.
-        Ohne Report-IDs (Licht-Schnittstelle des QuadCast 2 S) ist 0x44 schon das erste Datenbyte: genau 64 Byte.
-        Der Kernel streicht das erste Byte nur, wenn es 0 ist. Ein Byte zu viel, und das Mikrofon verwirft alles."""
+        Mit Report-IDs zählt 0x44 als ID extra (Licht des QuadCast 2 S: 1 + 63 Byte), ohne ist es das erste Datenbyte."""
         n = self.out_len(packet[0])
         if n < 8:
             n = 63 if self.has_ids else 64
@@ -163,6 +162,19 @@ def enumerate_devices():
     return out
 
 
+def light_candidates(mine):
+    """Schnittstellen, die das Licht steuern könnten, die wahrscheinlichste zuerst.
+    Beim QuadCast 2 S steckt das Licht als zweite Sammlung (Seite FF13, Usage FF00, Report 0x44) in der Maus-Schnittstelle.
+    Windows zeigt jede Sammlung einzeln, Linux nur eine Datei je Schnittstelle. Darum zählt der Report, nicht die erste Seite."""
+    def rank(d):
+        if d.desc.has_ids and d.desc.out_bits.get(REPORT_ID, 0) >= 63 * 8:
+            return 0
+        if (d.desc.top_page or 0) >= 0xFF00 and max([0] + list(d.desc.out_bits.values())) >= 63 * 8:
+            return 1
+        return None
+    return sorted((d for d in mine if rank(d) is not None), key=lambda d: (rank(d), d.pid != 0x02B5))
+
+
 class Reader(threading.Thread):
     def __init__(self, info, fd, on_report):
         super().__init__(daemon=True, name="hid-" + os.path.basename(info.node))
@@ -230,10 +242,7 @@ class MicDevice:
             self.logged = self.nodes
             log.e("QuadCast-Schnittstellen:\n" + "\n".join(
                 "   %s  IDs=%s  Output(0x44)=%d Byte" % (d.short, d.desc.has_ids, d.desc.out_len(REPORT_ID)) for d in mine))
-        cands = [d for d in mine if (d.desc.top_page or 0) >= 0xFF00 and max([0] + list(d.desc.out_bits.values())) >= 63 * 8]
-        if not cands:
-            cands = [d for d in mine if (d.desc.top_page or 0) >= 0xFF00]
-        cands.sort(key=lambda d: 0 if d.pid == 0x02B5 else 1)
+        cands = light_candidates(mine)
         fallback = None
         for c in cands:
             r = self._try_light(c)

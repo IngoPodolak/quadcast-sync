@@ -46,7 +46,7 @@ assert got[0][:3] == bytes([0x44, 0x01, 0x06])
 assert got[1][:3] == bytes([0x44, 0x02, 0]) and got[1][4:7] == frame[0:3]
 assert got[6][2] == 5 and got[6][4:7] == frame[300:303]
 
-# Licht-Schnittstelle des QuadCast 2 S unter Linux: keine Report-IDs, genau 64 Byte je Paket, sonst bleibt das Licht stehen
+# Herstellerschnittstelle ohne Report-IDs: genau 64 Byte je Paket
 ven0 = bytes([0x06, 0x13, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x40,
               0x09, 0x01, 0x91, 0x02, 0x09, 0x01, 0x81, 0x02, 0xC0])
 v0 = Desc(ven0)
@@ -64,7 +64,7 @@ def device2():
             return
         if not pk:
             return
-        if len(pk) != 64:   # wie das echte Mikrofon: falsche Länge, keine Antwort
+        if len(pk) != 64:
             continue
         ack = bytearray(64); ack[13] = pk[0]; ack[14] = pk[1]
         d2.send(bytes(ack))
@@ -74,6 +74,58 @@ info0 = HidInfo("/dev/fake0", 0x02B5, v0)
 m2.light, m2.light_fd = info0, c2.fileno()
 m2.light_reader = Reader(info0, c2.fileno(), m2._light_report); m2.light_reader.start()
 assert m2.send_frame(frame) and m2.ack_mode and m2.ack_misses == 0 and m2.acks_seen >= 7
+
+# Ganzer Verbindungsaufbau mit den vier Schnittstellen des echten QuadCast 2 S. Nur die Maus-Schnittstelle steuert das Licht
+from quadcast_sync import hid
+mouse = bytes([0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, 0x02, 0x75, 0x08, 0x95, 0x04, 0x81, 0x03, 0xC0,
+               0x06, 0x13, 0xFF, 0x0A, 0x00, 0xFF, 0xA1, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x3F,
+               0x85, 0x07, 0x09, 0x01, 0x91, 0x02, 0x85, 0x44, 0x09, 0x01, 0x81, 0x02, 0x09, 0x01, 0x91, 0x02, 0xC0])
+feat = bytes([0x06, 0x59, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x01, 0x75, 0x08, 0x95, 0x32, 0x09, 0x01, 0xB1, 0x02, 0xC0])
+mute = bytes([0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0x77, 0x75, 0x08, 0x95, 0x3F, 0x09, 0x01, 0x81, 0x02, 0x09, 0x01, 0x91, 0x02, 0xC0])
+fakes = [HidInfo("/dev/hidraw10", 0x02B5, Desc(feat)), HidInfo("/dev/hidraw11", 0x0D84, Desc(mute)),
+         HidInfo("/dev/hidraw8", 0x02B5, v0), HidInfo("/dev/hidraw9", 0x02B5, Desc(mouse))]
+assert fakes[3].desc.top_page == 1 and fakes[3].desc.out_len(0x44) == 63
+ends, sent = {}, {d.node: [] for d in fakes}
+
+
+def fake_open(node, flags, *a):
+    x, y = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    ends[node] = y
+
+    def run():
+        while True:
+            try:
+                pk = y.recv(200)
+            except OSError:
+                return
+            if not pk:
+                return
+            sent[node].append(pk)
+            if node == "/dev/hidraw9" and len(pk) == 64 and pk[0] == 0x44:
+                r = bytearray(64); r[0] = 0x44; r[14], r[15] = pk[0], pk[1]
+                y.send(bytes(r))
+    threading.Thread(target=run, daemon=True).start()
+    return x.detach()
+
+
+class FakeOs:
+    open = staticmethod(fake_open)
+    def __getattr__(self, n):
+        return getattr(os, n)
+
+
+hid.os, real_enum, hid.enumerate_devices = FakeOs(), hid.enumerate_devices, lambda: fakes
+heard = []
+m3 = MicDevice(lambda rd, r: heard.append(r))
+assert m3.open() and m3.light.node == "/dev/hidraw9" and m3.ack_mode and not m3.extra
+assert m3.send_frame(frame) and m3.ack_mode and m3.ack_misses == 0
+assert len(sent["/dev/hidraw9"]) == 8 and all(len(p) == 64 for p in sent["/dev/hidraw9"]) and not sent["/dev/hidraw8"]
+assert sent["/dev/hidraw9"][2][4:7] == frame[0:3]
+ends["/dev/hidraw11"].send(bytes([0x77, 0x06, 0x01]) + bytes(61))
+time.sleep(0.2)
+assert heard and heard[0][:3] == bytes([0x77, 0x06, 0x01])   # die Mute-Taste kommt weiter an
+m3.close()
+hid.os, hid.enumerate_devices = os, real_enum
 
 # Status für die Leiste von RAIDPool OS
 from quadcast_sync.events import StatusServer
