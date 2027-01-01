@@ -1,5 +1,5 @@
 """Ereignisse unter Linux: Benachrichtigungen (D-Bus), Sperre/Standby, aktives Fenster, Befehle von außen."""
-import os, re, select, socket, subprocess, threading, time
+import json, os, re, select, socket, subprocess, threading, time
 from . import log
 
 _STR = re.compile(r'^\s*string "(.*)"\s*$')
@@ -186,3 +186,96 @@ class CommandServer(threading.Thread):
             except Exception as ex:
                 log.w("Befehl: %s" % ex)
                 time.sleep(0.2)
+
+
+# ------------------------------------------------------------------ Statusfeld von RAIDPool OS
+class StatusServer(threading.Thread):
+    """Meldet der Leiste den Zustand und nimmt Aufträge an, je eine Zeile JSON: {"do": "settings"}."""
+
+    ALLOWED = ("settings", "menu", "mute", "reconnect", "quit")
+
+    def __init__(self, on_command, path=None):
+        super().__init__(daemon=True, name="status")
+        self.on_command = on_command
+        self.path = path or os.path.join(os.environ.get("XDG_RUNTIME_DIR") or "/tmp", "quadcast-sync-status.sock")
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.path)
+        os.chmod(self.path, 0o600)
+        self.sock.listen(4)
+        self.lock = threading.Lock()
+        self.clients = []
+        self.line = None
+
+    def run(self):
+        while True:
+            try:
+                c, _ = self.sock.accept()
+            except OSError:
+                return
+            c.settimeout(0.2)   # eine hängende Leiste darf das Licht nicht aufhalten
+            with self.lock:
+                self.clients.append(c)
+                if self.line:
+                    self._send(c)
+            threading.Thread(target=self._read, args=(c,), daemon=True).start()
+
+    def _send(self, c):
+        try:
+            c.sendall(self.line)
+        except OSError:
+            self._drop(c)
+
+    def _drop(self, c):
+        if c in self.clients:
+            self.clients.remove(c)
+        try:
+            c.close()
+        except OSError:
+            pass
+
+    def _read(self, c):
+        buf = b""
+        while True:
+            try:
+                chunk = c.recv(1024)
+            except socket.timeout:
+                continue
+            except OSError:
+                chunk = b""
+            if not chunk or len(buf) > 4096:
+                break
+            buf += chunk
+            *lines, buf = buf.split(b"\n")
+            for l in lines:
+                try:
+                    what = json.loads(l).get("do")
+                except (ValueError, AttributeError):
+                    continue
+                if what in self.ALLOWED:
+                    self.on_command(what)
+        with self.lock:
+            self._drop(c)
+
+    def publish(self, state):
+        line = (json.dumps(state, ensure_ascii=False) + "\n").encode()
+        with self.lock:
+            if line == self.line:
+                return
+            self.line = line
+            for c in list(self.clients):
+                self._send(c)
+
+    def close(self):
+        for s in [self.sock] + self.clients:
+            try:
+                s.close()
+            except OSError:
+                pass
+        try:
+            os.unlink(self.path)
+        except OSError:
+            pass

@@ -12,6 +12,9 @@ läuft auf jedem Linux-Desktop mit PipeWire oder PulseAudio.
 
 Unter GNOME braucht das Tray-Symbol die Erweiterung „AppIndicator“ (bei Zorin und Ubuntu vorinstalliert).
 
+Unter RAIDPool OS sitzt QuadCastSync als eigenes Mikrofon-Symbol im Statusfeld neben der Uhr: Klick öffnet die Einstellungen,
+Rechtsklick das Menü.
+
 ## Bedienung
 
 - **Klick auf das Mikrofon-Symbol** in der Leiste: Menü mit **Schnellmenü** und **Einstellungen**

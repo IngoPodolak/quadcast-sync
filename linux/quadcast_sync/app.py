@@ -3,7 +3,9 @@ import os, sys, threading, time, subprocess, datetime, math
 
 import gi
 gi.require_version("Gtk", "3.0")
-from gi.repository import Gtk, GLib
+from gi.repository import GLib
+GLib.set_prgname("quadcast-sync")   # daran erkennt der Schreibtisch die Fenster
+from gi.repository import Gtk
 
 from . import log, VERSION
 from .config import Config
@@ -58,6 +60,7 @@ class App:
         self.cue_start, self.cue_last = {}, {}
         self.tel_prev, self.tel_rise = False, 0.0
         self.state = ""
+        self.last_status = 0.0
         self.live_frame = solid(0)
         self._map, self._map_layout = None, None
         # Senden
@@ -77,6 +80,13 @@ class App:
             srv.start()
         except OSError as ex:
             log.e("Befehls-Schnittstelle nicht verfügbar: %s" % ex)
+        # Symbol im Statusfeld von RAIDPool OS
+        self.status = None
+        try:
+            self.status = events.StatusServer(lambda t: post(self.run_command, t))
+            self.status.start()
+        except OSError as ex:
+            log.e("Status-Schnittstelle nicht verfügbar: %s" % ex)
         # Oberfläche
         from . import ui
         self.ui = ui
@@ -291,6 +301,10 @@ class App:
                 self.open_settings()
             elif verb in ("menu", "schnellmenue", "schnellmenü"):
                 self.show_flyout()
+            elif verb == "mute":
+                self.toggle_mic_mute()
+            elif verb == "reconnect":
+                self.reconnect()
             elif verb == "stop":
                 self.stop_effect()
             elif verb == "avatar":
@@ -338,6 +352,10 @@ class App:
             if state != "Lautstärke":
                 log.w("Zustand: " + state)
             self.tray.update(state)
+        if self.status and t - self.last_status >= 0.5:
+            self.last_status = t
+            self.status.publish({"v": 1, "state": state, "color": "%06X" % self.ui.state_color(self, state),
+                                 "muted": self.mic_muted, "connected": self.connected})
         return True
 
     @property
@@ -449,6 +467,7 @@ class App:
         lost_at = 0.0
         failed = 0
         not_found_logged = False
+        last_scan = 0.0
         while self.running:
             self.send_event.wait(0.05)
             self.send_event.clear()
@@ -470,6 +489,9 @@ class App:
                     last_try = now()
                     if not self.mic.open():
                         failed += 1
+                        # Direkt nach dem Einstecken fehlt die Freigabe kurz, das ist noch kein Fehler
+                        if self.mic.denied and failed == 10:
+                            log.e("Kein Zugriff auf das Mikrofon (/dev/hidraw). Ist die udev-Regel installiert? Danach Mikro neu einstecken.")
                         if not not_found_logged:
                             log.e("Mikrofon nicht gefunden/bereit, versuche es weiter ...")
                             not_found_logged = True
@@ -479,6 +501,12 @@ class App:
                     else:
                         log.e("Mikrofon verbunden")
                     not_found_logged, failed, last = False, 0, None
+                    last_scan = now()
+                if now() - last_scan > 3:
+                    last_scan = now()
+                    if self.mic.changed():
+                        self.force_reopen = True
+                        continue
                 with self.frame_lock:
                     f = self.pending
                 if f is None:
@@ -623,6 +651,8 @@ class App:
             os.unlink(events.socket_path())
         except OSError:
             pass
+        if self.status:
+            self.status.close()
         Gtk.main_quit()
 
 

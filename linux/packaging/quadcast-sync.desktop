@@ -9,3 +9,4 @@ Terminal=false
 Categories=AudioVideo;Audio;Settings;HardwareSettings;
 Keywords=HyperX;QuadCast;Mikrofon;Licht;RGB;
 StartupNotify=false
+StartupWMClass=quadcast-sync

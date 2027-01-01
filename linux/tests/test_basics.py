@@ -37,7 +37,7 @@ def device():
 threading.Thread(target=device, daemon=True).start()
 m = MicDevice(lambda rd, r: None)
 info = HidInfo("/dev/fake", 0x02B5, v)
-m.light, m.light_fd, m.out_len = info, a.fileno(), 64
+m.light, m.light_fd = info, a.fileno()
 m.light_reader = Reader(info, a.fileno(), m._light_report); m.light_reader.start()
 frame = bytes([(i * 7) & 255 for i in range(324)])
 assert m.send_frame(frame) and m.ack_mode
@@ -45,6 +45,14 @@ assert len(got) == 7 and len(got[0]) == 65
 assert got[0][:3] == bytes([0x44, 0x01, 0x06])
 assert got[1][:3] == bytes([0x44, 0x02, 0]) and got[1][4:7] == frame[0:3]
 assert got[6][2] == 5 and got[6][4:7] == frame[300:303]
+
+# Licht-Schnittstelle des QuadCast 2 S unter Linux: keine Report-IDs, genau 64 Byte je Paket, sonst bleibt das Licht stehen
+ven0 = bytes([0x06, 0x13, 0xFF, 0x09, 0x01, 0xA1, 0x01, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x40,
+              0x09, 0x01, 0x91, 0x02, 0x09, 0x01, 0x81, 0x02, 0xC0])
+v0 = Desc(ven0)
+assert not v0.has_ids and v0.out_len(0x44) == 64
+assert v0.frame(b"\x44\x01\x06") == b"\x44\x01\x06" + bytes(61)
+assert len(v0.frame(bytearray(64))) == 64
 
 # Bestätigung ohne Report-ID-Byte (Kennung an Stelle 13) wird ebenfalls erkannt
 c2, d2 = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -56,13 +64,31 @@ def device2():
             return
         if not pk:
             return
+        if len(pk) != 64:   # wie das echte Mikrofon: falsche Länge, keine Antwort
+            continue
         ack = bytearray(64); ack[13] = pk[0]; ack[14] = pk[1]
         d2.send(bytes(ack))
 threading.Thread(target=device2, daemon=True).start()
 m2 = MicDevice(lambda rd, r: None)
-m2.light, m2.light_fd, m2.out_len = info, c2.fileno(), 64
-m2.light_reader = Reader(info, c2.fileno(), m2._light_report); m2.light_reader.start()
+info0 = HidInfo("/dev/fake0", 0x02B5, v0)
+m2.light, m2.light_fd = info0, c2.fileno()
+m2.light_reader = Reader(info0, c2.fileno(), m2._light_report); m2.light_reader.start()
 assert m2.send_frame(frame) and m2.ack_mode and m2.ack_misses == 0 and m2.acks_seen >= 7
+
+# Status für die Leiste von RAIDPool OS
+from quadcast_sync.events import StatusServer
+with tempfile.TemporaryDirectory() as tmp:
+    cmds = []
+    srv = StatusServer(cmds.append, os.path.join(tmp, "s.sock")); srv.start()
+    srv.publish({"v": 1, "state": "Aktiv"})
+    c = socket.socket(socket.AF_UNIX); c.connect(srv.path); c.settimeout(2)
+    assert b"Aktiv" in c.recv(500)
+    srv.publish({"v": 1, "state": "Mikrofon stumm"})
+    assert b"Mikrofon stumm" in c.recv(500)
+    c.sendall(b'{"do":"settings"}\nkaputt\n{"do":"effect rm"}\n{"do":"mute"}\n')
+    time.sleep(0.5)
+    assert cmds == ["settings", "mute"], cmds
+    srv.close()
 
 # Effekte: jedes liefert 108 LEDs
 mp = E.LedMap("col9snakeup")

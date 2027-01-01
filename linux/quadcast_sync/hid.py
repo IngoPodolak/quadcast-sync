@@ -23,6 +23,15 @@ class Desc:
         self.has_ids = False
         self._parse(data)
 
+    def frame(self, packet):
+        """Paket auf die Länge bringen, die die Schnittstelle erwartet.
+        Ohne Report-IDs (Licht-Schnittstelle des QuadCast 2 S) ist 0x44 schon das erste Datenbyte: genau 64 Byte.
+        Der Kernel streicht das erste Byte nur, wenn es 0 ist. Ein Byte zu viel, und das Mikrofon verwirft alles."""
+        n = self.out_len(packet[0])
+        if n < 8:
+            n = 63 if self.has_ids else 64
+        return bytes(packet).ljust(n + (1 if self.has_ids else 0), b"\0")
+
     def out_len(self, rid):
         b = self.out_bits.get(rid, self.out_bits.get(0, 0))
         return (b + 7) // 8
@@ -165,6 +174,8 @@ class Reader(threading.Thread):
         while not self.stopping:
             try:
                 r, _, _ = select.select([self.fd], [], [], 0.5)
+                if self.stopping:
+                    return
                 if not r:
                     continue
                 data = os.read(self.fd, 256)
@@ -188,11 +199,16 @@ class MicDevice:
         self.lock = threading.RLock()
         self.ack_mode = True
         self.ack_misses = 0
-        self.out_len = 64
         self.device_list = "(noch nicht gesucht)"
         self.denied = False
         self.extra = []        # weitere Licht-Kandidaten, wenn keiner antwortet
         self.acks_seen = 0
+        self.nodes = set()     # beim Verbinden gefundene Schnittstellen
+        self.logged = None
+
+    def changed(self):
+        """Ist seit dem Verbinden eine Schnittstelle dazugekommen? Nach dem Einstecken erscheinen sie nacheinander."""
+        return bool({d.node for d in enumerate_devices()} - self.nodes)
 
     @property
     def is_open(self):
@@ -206,12 +222,14 @@ class MicDevice:
         self.close()
         mine = enumerate_devices()
         self.device_list = "\n".join("   " + d.short for d in mine) or "(kein QuadCast gefunden)"
+        self.nodes = {d.node for d in mine}
+        self.denied = False
         if not mine:
             return False
-        log.e("QuadCast-Schnittstellen:\n" + "\n".join(
-            "   %s  IDs=%s  Output(0x44)=%d Byte  Output gesamt=%s" % (d.short, d.desc.has_ids, d.desc.out_len(REPORT_ID),
-                                                               {("%02X" % k): (v + 7) // 8 for k, v in d.desc.out_bits.items()})
-            for d in mine))
+        if self.nodes != self.logged:
+            self.logged = self.nodes
+            log.e("QuadCast-Schnittstellen:\n" + "\n".join(
+                "   %s  IDs=%s  Output(0x44)=%d Byte" % (d.short, d.desc.has_ids, d.desc.out_len(REPORT_ID)) for d in mine))
         cands = [d for d in mine if (d.desc.top_page or 0) >= 0xFF00 and max([0] + list(d.desc.out_bits.values())) >= 63 * 8]
         if not cands:
             cands = [d for d in mine if (d.desc.top_page or 0) >= 0xFF00]
@@ -241,7 +259,7 @@ class MicDevice:
             log.e("Licht-Schnittstelle bestätigt: " + self.light.short)
         if not self.is_open:
             if self.denied:
-                log.e("Kein Zugriff auf das Mikrofon (/dev/hidraw). Ist die udev-Regel installiert? Danach Mikro neu einstecken.")
+                log.w("Kein Zugriff auf das Mikrofon (/dev/hidraw). Ist die udev-Regel installiert? Danach Mikro neu einstecken.")
             else:
                 log.e("Keine Licht-Schnittstelle gefunden.")
             return False
@@ -269,8 +287,6 @@ class MicDevice:
         except OSError:
             return 0
         self.light, self.light_fd = c, fd
-        n = c.desc.out_len(REPORT_ID)
-        self.out_len = n if n >= 8 else 64
         self.ack_mode, self.ack_misses = True, 0
         self.light_reader = Reader(c, fd, self._light_report)
         self.light_reader.start()
@@ -311,10 +327,10 @@ class MicDevice:
                 return
 
     def _write(self, packet):
-        buf = bytes(packet) + bytes(max(0, 1 + self.out_len - len(packet)))
+        buf = self.light.desc.frame(packet)
         for c, fd in self.extra:
             try:
-                os.write(fd, bytes(packet) + bytes(max(0, 1 + max(63, c.desc.out_len(REPORT_ID)) - len(packet))))
+                os.write(fd, c.desc.frame(packet))
             except OSError:
                 pass
         for attempt in range(3):

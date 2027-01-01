@@ -1360,11 +1360,14 @@ class Flyout(Gtk.Window):
         install_css()
         self.app = app
         C = app.cfg
+        self.set_title("QuadCastSync Schnellmenü")   # daran erkennt RAIDPool OS das Fenster und rückt es über das Symbol
         self.set_decorated(False)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
         self.set_keep_above(True)
-        self.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
+        # Unter Wayland braucht ein Popup ein Elternfenster, das es hier nicht gibt
+        wayland = "Wayland" in type(Gdk.Display.get_default()).__name__
+        self.set_type_hint(Gdk.WindowTypeHint.UTILITY if wayland else Gdk.WindowTypeHint.POPUP_MENU)
         self.set_resizable(False)
         self.get_style_context().add_class("qcs")
         self.shown_at = 0
