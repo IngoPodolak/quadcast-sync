@@ -122,8 +122,10 @@ class App:
                     any(r.fx.enabled and (r.audio_cue or r.solid_mode == 2) for r in self.cfg.rules)
                 if need_streams and (changed or t - last_streams > 1.0):
                     last_streams = t
-                    play, rec = self.audio.streams()
+                    play, rec = self.audio.streams(self.cfg.call_apps if self.cfg.call_effect else ())
                     post(self.on_streams, play, rec)
+                elif need_streams and self.audio.levels:
+                    post(self.on_streams, *self.audio.measured())
             except Exception as ex:
                 log.w("Ton: %s" % ex)
                 time.sleep(1)
@@ -156,7 +158,7 @@ class App:
                  and t - self.ring_last <= self.cfg.ring_gap_ms / 1000.0 and not capture)
         if r != self.ringing:
             self.ringing = r
-            log.w("Eingehender Anruf erkannt" if r else "Anruf-Klingeln beendet")
+            log.e("Eingehender Anruf erkannt" if r else "Anruf-Klingeln beendet")
 
     def capturing(self, rule=None, apps=None):
         for n, r, _ in self.rec:
@@ -350,7 +352,7 @@ class App:
         if state != self.state:
             self.state = state
             if state != "Lautstärke":
-                log.w("Zustand: " + state)
+                log.e("Zustand: " + state)
             self.tray.update(state)
         if self.status and t - self.last_status >= 0.5:
             self.last_status = t

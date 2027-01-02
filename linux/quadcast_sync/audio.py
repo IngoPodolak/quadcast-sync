@@ -1,5 +1,5 @@
 """Ton über PipeWire/PulseAudio (pactl): Mikrofon stumm, Lautsprecher-Lautstärke, laufende Wiedergaben und Aufnahmen."""
-import os, subprocess, threading, time
+import array, os, subprocess, threading, time
 from . import log
 
 SELF_PID = os.getpid()
@@ -24,7 +24,7 @@ def _list(kind):
     for line in out.splitlines():
         if line and not line.startswith(("\t", " ")):
             # neuer Eintrag, z. B. "Source #3"
-            cur = {"properties": {}}
+            cur = {"properties": {}, "index": line.rsplit("#", 1)[-1].strip()}
             items.append(cur)
             in_props = False
             continue
@@ -61,8 +61,49 @@ def _pid(props):
         return 0
 
 
+class Level(threading.Thread):
+    """Misst, ob eine Wiedergabe wirklich zu hören ist. Programme wie WhatsApp halten ihre Tonausgabe oft offen, auch wenn nichts klingt."""
+
+    LOUD = 200      # von 32767, rund -44 dB
+    HOLD = 0.45
+
+    def __init__(self, index):
+        super().__init__(daemon=True, name="pegel-" + index)
+        self.p = subprocess.Popen(["parec", "--monitor-stream=" + index, "--raw", "--format=s16le", "--rate=8000", "--channels=1",
+                                   "--latency-msec=100", "--client-name=QuadCastSync", "--property=media.name=QuadCastSync peak detect"],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+        self.last = 0.0
+        self.start()
+
+    def run(self):
+        rest = b""
+        while True:
+            d = self.p.stdout.read(1600)
+            if not d:
+                break
+            d = rest + d
+            n = len(d) & ~1
+            rest = d[n:]
+            a = array.array("h", d[:n])
+            if a and max(max(a), -min(a)) > self.LOUD:
+                self.last = time.monotonic()
+        self.p.wait()
+
+    @property
+    def loud(self):
+        return time.monotonic() - self.last < self.HOLD
+
+    def stop(self):
+        try:
+            self.p.terminate()
+        except OSError:
+            pass
+
+
 class Audio:
     def __init__(self):
+        self.levels = {}           # Nummer der Wiedergabe -> Level
+        self._last = ([], [])
         self.ok = _run(["info"]) is not None
         self.source = None          # Name der Mikrofon-Quelle
         self.source_desc = ""
@@ -147,14 +188,28 @@ class Audio:
         v = (sum(pcts) / len(pcts) / 100.0) if pcts else 0.0
         return min(1.0, v), "yes" in mute.lower()
 
-    def streams(self):
-        """Laufende Wiedergaben und Aufnahmen: Liste von (Programm, läuft, pid)."""
-        play, rec = [], []
+    def streams(self, measure=()):
+        """Laufende Wiedergaben und Aufnahmen: Liste von (Programm, läuft, pid).
+        Bei Programmen aus measure zählt eine Wiedergabe nur, solange sie zu hören ist."""
+        play, rec, seen = [], [], set()
         for s in _list("sink-inputs"):
             props = s.get("properties", {})
             if _pid(props) in (SELF_PID, 0):   # 0 = interne Module (Loopback, Remap)
                 continue
-            play.append((_app(props), not s.get("corked", False), _pid(props)))
+            name, runs = _app(props), not s.get("corked", False)
+            if runs and any(m in name for m in measure):
+                i = s["index"]
+                seen.add(i)
+                if i not in self.levels:
+                    try:
+                        self.levels[i] = Level(i)
+                    except OSError as ex:
+                        log.w("Pegelmessung: %s" % ex)
+                play.append((name, False, _pid(props), i))
+                continue
+            play.append((name, runs, _pid(props), None))
+        for i in set(self.levels) - seen:
+            self.levels.pop(i).stop()
         for s in _list("source-outputs"):
             props = s.get("properties", {})
             if _pid(props) in (SELF_PID, 0):
@@ -165,4 +220,10 @@ class Audio:
             if str(props.get("stream.monitor", "")).lower() == "true":
                 continue
             rec.append((_app(props), not s.get("corked", False), _pid(props)))
-        return play, rec
+        self._last = (play, rec)
+        return self.measured()
+
+    def measured(self):
+        """Letzte Abfrage mit frischem Pegel, ohne pactl erneut zu fragen."""
+        play, rec = self._last
+        return [(n, r if i is None else i in self.levels and self.levels[i].loud, p) for n, r, p, i in play], rec
